@@ -1,0 +1,105 @@
+use glow::HasContext;
+
+use crate::buffer::{Buffer, BufferUsage, GpuPod};
+use crate::error::Result;
+use crate::kernel::Kernel;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeviceCaps {
+    pub max_work_group_size: [u32; 3],
+    pub max_work_group_count: [u32; 3],
+    pub max_work_group_invocations: u32,
+    pub max_shader_storage_buffer_bindings: u32,
+}
+
+#[derive(Clone)]
+pub struct ComputeDevice {
+    pub(crate) gl: Rc<glow::Context>,
+    pub(crate) caps: DeviceCaps,
+}
+
+impl ComputeDevice {
+    /// Creates a `ComputeDevice` from an active `glow::Context` and queries limits.
+    pub fn new(gl: glow::Context) -> Result<Self> {
+        let ver = gl.version();
+        let supported = if ver.is_embedded {
+            ver.major > 3 || (ver.major == 3 && ver.minor >= 1)
+        } else {
+            ver.major > 4 || (ver.major == 4 && ver.minor >= 3)
+        };
+
+        if !supported {
+            let kind = if ver.is_embedded {
+                "OpenGL ES"
+            } else {
+                "OpenGL"
+            };
+            return Err(crate::ComputeError::UnsupportedContext { 
+                found: format!("{kind} {}.{}", ver.major, ver.minor),
+            });
+        }
+
+        let caps = unsafe {
+            let max_work_group_size = [
+                gl.get_parameter_indexed_i32(glow::MAX_COMPUTE_WORK_GROUP_SIZE, 0) as u32,
+                gl.get_parameter_indexed_i32(glow::MAX_COMPUTE_WORK_GROUP_SIZE, 1) as u32,
+                gl.get_parameter_indexed_i32(glow::MAX_COMPUTE_WORK_GROUP_SIZE, 2) as u32,
+            ];
+            let max_work_group_count = [
+                gl.get_parameter_indexed_i32(glow::MAX_COMPUTE_WORK_GROUP_COUNT, 0) as u32,
+                gl.get_parameter_indexed_i32(glow::MAX_COMPUTE_WORK_GROUP_COUNT, 1) as u32,
+                gl.get_parameter_indexed_i32(glow::MAX_COMPUTE_WORK_GROUP_COUNT, 2) as u32,
+            ];
+            let max_work_group_invocations =
+                gl.get_parameter_i32(glow::MAX_COMPUTE_WORK_GROUP_INVOCATIONS) as u32;
+            let max_shader_storage_buffer_bindings =
+                gl.get_parameter_i32(glow::MAX_SHADER_STORAGE_BUFFER_BINDINGS) as u32;
+        
+            DeviceCaps {
+                max_work_group_size,
+                max_work_group_count,
+                max_work_group_invocations,
+                max_shader_storage_buffer_bindings,
+            }
+        };
+
+        Ok(Self {
+            gl: Rc::new(gl),
+            caps,
+        })
+    }
+
+    /// Returns queried OpenGL compute capability limits.
+    pub fn caps(&self) -> DeviceCaps {
+        return self.caps;
+    }
+
+    /// Allocates a GPU buffer and uploads initial elements from `data`.
+    pub fn buffer_from_slice<T: GpuPod>(
+        &self,
+        data: &[T],
+        usage: BufferUsage,
+    ) -> Result<Buffer<T>> {
+        Buffer::from_slice(self.clone(), data, usage)
+    }
+
+    /// Allocates an uninitialized GPU buffer with room for `len` elements of `T`.
+    pub fn buffer_uninit<T: GpuPod>(&self, len: usize, usage: BufferUsage) -> Result<Buffer<T>>{
+        Buffer::uninit(self.clone(), len, usage)
+    }
+
+    /// Compiles and links a GLSL compute shader source string.
+    pub fn create_kernel_from_glsl(&self, glsl_source: &str) -> Result<Kernel>{
+        Kernel::from_glsl(self.clone(), glsl_source)
+    }
+
+    /// Blocks until all previously issued OpenGL commands complete.
+    pub fn finish(&self) {
+        unsafe {
+            self.gl.finish();
+        }
+    }
+}
+
+

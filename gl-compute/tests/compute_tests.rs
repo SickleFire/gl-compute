@@ -1,0 +1,235 @@
+mod common;
+
+use common::create_test_device;
+use gl_compute::{BufferUsage, ComputeDevice, ComputeError};
+
+const SCALE_GLSL: &str = r#"
+#version 430 core
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) buffer DataBuf {
+    float data[];
+} buf;
+
+uniform float factor;
+uniform uint len;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= len) {
+        return;
+    }
+    buf.data[idx] = buf.data[idx] * factor;
+}
+"#;
+
+fn check_buffer_write_and_read_roundtrip(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let initial: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    let mut buf = device.buffer_from_slice(&initial, BufferUsage::ReadWrite)?;
+
+    assert_eq!(buf.len(), 6);
+    assert!(!buf.is_empty());
+    assert_eq!(buf.byte_len(), 6 * std::mem::size_of::<f32>());
+
+    buf.write(2, &[30.0, 40.0])?;
+
+    let read_vec = buf.read_vec()?;
+    assert_eq!(read_vec, vec![1.0, 2.0, 30.0, 40.0, 5.0, 6.0]);
+
+    let mut into_slice = vec![0.0_f32; 6];
+    buf.read_into(&mut into_slice)?;
+    assert_eq!(into_slice, read_vec);
+
+    Ok(())
+}
+
+fn check_buffer_out_of_bounds_errors(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let mut buf = device.buffer_from_slice(&[10_i32, 20_i32, 30_i32], BufferUsage::ReadWrite)?;
+
+    let write_err = buf.write(2, &[99, 100]).unwrap_err();
+    match write_err {
+        ComputeError::OutOfBounds {
+            offset,
+            len,
+            capacity,
+        } => {
+            assert_eq!(offset, 2);
+            assert_eq!(len, 2);
+            assert_eq!(capacity, 3);
+        }
+        other => panic!("expected ComputeError::OutOfBounds, got {other:?}"),
+    }
+
+    let mut wrong_size = vec![0_i32; 2];
+    let read_err = buf.read_into(&mut wrong_size).unwrap_err();
+    match read_err {
+        ComputeError::OutOfBounds {
+            offset,
+            len,
+            capacity,
+        } => {
+            assert_eq!(offset, 0);
+            assert_eq!(len, 2);
+            assert_eq!(capacity, 3);
+        }
+        other => panic!("expected ComputeError::OutOfBounds, got {other:?}"),
+    }
+
+    Ok(())
+}
+
+fn check_zero_length_buffer_operations(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let empty_from_slice = device.buffer_from_slice::<f32>(&[], BufferUsage::ReadOnly)?;
+    let mut empty_uninit = device.buffer_uninit::<f32>(0, BufferUsage::ReadWrite)?;
+
+    assert_eq!(empty_from_slice.len(), 0);
+    assert!(empty_from_slice.is_empty());
+    assert_eq!(empty_from_slice.byte_len(), 0);
+    assert_eq!(empty_from_slice.read_vec()?, Vec::<f32>::new());
+
+    assert_eq!(empty_uninit.len(), 0);
+    assert!(empty_uninit.is_empty());
+    empty_uninit.write(0, &[])?;
+    let mut empty_out: [f32; 0] = [];
+    empty_uninit.read_into(&mut empty_out)?;
+
+    Ok(())
+}
+
+fn check_non_multiple_of_256_dispatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    const N: usize = 777;
+    const LOCAL_SIZE_X: u32 = 256;
+    let factor: f32 = 3.0;
+
+    let input: Vec<f32> = (0..N).map(|i| i as f32 + 1.0).collect();
+    let expected: Vec<f32> = input.iter().map(|&v| v * factor).collect();
+
+    let buf = device.buffer_from_slice(&input, BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+
+    kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform("factor", factor)?
+        .set_uniform("len", N as u32)?
+        .run_1d(N as u32, LOCAL_SIZE_X)?;
+
+    device.finish();
+    let actual = buf.read_vec()?;
+
+    assert_eq!(actual.len(), N);
+    for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            (a - e).abs() < 1e-5,
+            "mismatch at index {i}: actual={a}, expected={e}"
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn compute_suite() -> Result<(), Box<dyn std::error::Error>> {
+    let ctx = create_test_device()?;
+    check_buffer_write_and_read_roundtrip(&ctx.device)?;
+    check_buffer_out_of_bounds_errors(&ctx.device)?;
+    check_zero_length_buffer_operations(&ctx.device)?;
+    check_non_multiple_of_256_dispatch(&ctx.device)?;
+    check_workgroup_count_exceeded(&ctx.device)?;
+    check_chained_multipass_with_barrier(&ctx.device)?;
+    Ok(())
+}
+
+
+const ADD_BIAS_GLSL: &str = r#"
+#version 430 core
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) buffer DataBuf {
+    float data[];
+} buf;
+
+uniform float bias;
+uniform uint len;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= len) {
+        return;
+    }
+    buf.data[idx] = buf.data[idx] + bias;
+}
+"#;
+
+fn check_workgroup_count_exceeded(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[1.0_f32; 256], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+
+    let max_x = device.caps().max_work_group_count[0];
+    let over_limit_x = max_x.saturating_add(1);
+
+    let err = kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform("factor", 2.0_f32)?
+        .set_uniform("len", 256_u32)?
+        .run_groups(over_limit_x, 1, 1)
+        .unwrap_err();
+
+    match err {
+        ComputeError::WorkGroupSizeExceeded { requested, max } => {
+            assert_eq!(requested, [over_limit_x, 1, 1]);
+            assert_eq!(max, device.caps().max_work_group_count);
+        }
+        other => panic!("expected ComputeError::WorkGroupSizeExceeded, got {other:?}"),
+    }
+
+    Ok(())
+}
+
+fn check_chained_multipass_with_barrier(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    const N: usize = 1024;
+    const LOCAL_SIZE_X: u32 = 256;
+    let factor: f32 = 2.0;
+    let bias: f32 = 5.5;
+
+    let input: Vec<f32> = (0..N).map(|i| i as f32).collect();
+    let expected: Vec<f32> = input.iter().map(|&v| v * factor + bias).collect();
+
+    let buf = device.buffer_from_slice(&input, BufferUsage::ReadWrite)?;
+    let scale_kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    let bias_kernel = device.create_kernel_from_glsl(ADD_BIAS_GLSL)?;
+
+    // Pass 1: scale in-place with explicit SHADER_STORAGE barrier before Pass 2 reads it
+    scale_kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform("factor", factor)?
+        .set_uniform("len", N as u32)?
+        .barrier(gl_compute::Barrier::SHADER_STORAGE)
+        .run_1d(N as u32, LOCAL_SIZE_X)?;
+
+    // Pass 2: add bias to the updated storage buffer contents
+    bias_kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform("bias", bias)?
+        .set_uniform("len", N as u32)?
+        .run_1d(N as u32, LOCAL_SIZE_X)?;
+
+    device.finish();
+    let actual = buf.read_vec()?;
+
+    assert_eq!(actual.len(), N);
+    for (i, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+        assert!(
+            (a - e).abs() < 1e-5,
+            "mismatch at index {i}: actual={a}, expected={e}"
+        );
+    }
+
+    Ok(())
+}
+

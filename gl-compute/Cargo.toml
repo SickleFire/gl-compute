@@ -1,0 +1,22 @@
+[package]
+name = "gl-compute"
+version = "0.1.0"
+edition = "2021"
+
+[[example]]
+name = "saxpy"
+path = "examples/saxpy.rs"
+
+[[example]]
+name = "grid_2d"
+path = "examples/grid_2d.rs"
+
+[dependencies]
+glow = "0.18"
+bytemuck = { version = "1.21", features = ["derive"] }
+thiserror = "2.0"
+bitflags = "2.6"
+glutin = "0.32.3"
+glutin-winit = "0.5.0"
+raw-window-handle = "0.6.2"
+winit = "0.30.13"
