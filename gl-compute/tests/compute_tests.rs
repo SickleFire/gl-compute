@@ -90,7 +90,9 @@ void main() {
 }
 "#;
 
-fn check_buffer_write_and_read_roundtrip(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_buffer_write_and_read_roundtrip(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     let initial: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
     let mut buf = device.buffer_from_slice(&initial, BufferUsage::ReadWrite)?;
 
@@ -110,7 +112,9 @@ fn check_buffer_write_and_read_roundtrip(device: &ComputeDevice) -> Result<(), B
     Ok(())
 }
 
-fn check_buffer_out_of_bounds_errors(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_buffer_out_of_bounds_errors(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut buf = device.buffer_from_slice(&[10_i32, 20_i32, 30_i32], BufferUsage::ReadWrite)?;
 
     let write_err = buf.write(2, &[99, 100]).unwrap_err();
@@ -145,7 +149,9 @@ fn check_buffer_out_of_bounds_errors(device: &ComputeDevice) -> Result<(), Box<d
     Ok(())
 }
 
-fn check_zero_length_buffer_operations(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_zero_length_buffer_operations(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     let empty_from_slice = device.buffer_from_slice::<f32>(&[], BufferUsage::ReadOnly)?;
     let mut empty_uninit = device.buffer_uninit::<f32>(0, BufferUsage::ReadWrite)?;
 
@@ -163,7 +169,9 @@ fn check_zero_length_buffer_operations(device: &ComputeDevice) -> Result<(), Box
     Ok(())
 }
 
-fn check_non_multiple_of_256_dispatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_non_multiple_of_256_dispatch(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     const N: usize = 777;
     const LOCAL_SIZE_X: u32 = 256;
     let factor: f32 = 3.0;
@@ -214,7 +222,10 @@ fn check_missing_uniform(device: &ComputeDevice) -> Result<(), Box<dyn std::erro
 fn check_uniform_type_mismatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
     let result = kernel.dispatch().set_uniform("factor", 1_i32).map(|_| ());
-    assert!(matches!(result, Err(ComputeError::UniformTypeMismatch { .. })));
+    assert!(matches!(
+        result,
+        Err(ComputeError::UniformTypeMismatch { .. })
+    ));
     Ok(())
 }
 
@@ -232,10 +243,7 @@ fn check_uniform_variants(device: &ComputeDevice) -> Result<(), Box<dyn std::err
 
     // Column-major: the translation is in elements 12..15.
     let translate: [f32; 16] = [
-        1.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0,
-        10.0, 20.0, 30.0, 1.0,
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 20.0, 30.0, 1.0,
     ];
 
     kernel
@@ -254,10 +262,8 @@ fn check_uniform_variants(device: &ComputeDevice) -> Result<(), Box<dyn std::err
     assert_eq!(
         buf.read_vec()?,
         [
-            -1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -9.0,
-            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0,
-            1.0,
-            11.0, 22.0, 33.0, 1.0,
+            -1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -9.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0,
+            7.0, 8.0, 9.0, 1.0, 11.0, 22.0, 33.0, 1.0,
         ]
     );
     Ok(())
@@ -311,7 +317,9 @@ fn check_invalid_binding(device: &ComputeDevice) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-fn check_workgroup_count_exceeded(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_workgroup_count_exceeded(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     let buf = device.buffer_from_slice(&[1.0_f32; 256], BufferUsage::ReadWrite)?;
     let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
 
@@ -337,7 +345,9 @@ fn check_workgroup_count_exceeded(device: &ComputeDevice) -> Result<(), Box<dyn 
     Ok(())
 }
 
-fn check_chained_multipass_with_barrier(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_chained_multipass_with_barrier(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     const N: usize = 1024;
     const LOCAL_SIZE_X: u32 = 256;
     let factor: f32 = 2.0;
@@ -381,8 +391,6 @@ fn check_chained_multipass_with_barrier(device: &ComputeDevice) -> Result<(), Bo
     Ok(())
 }
 
-
-
 fn run_ping_pong_steps(
     device: &ComputeDevice,
     n: usize,
@@ -408,7 +416,9 @@ fn run_ping_pong_steps(
     Ok(pp.front().read_vec()?)
 }
 
-fn check_ping_pong_odd_and_even_steps(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_ping_pong_odd_and_even_steps(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     const N: usize = 777; // not a multiple of 256, exercises the bounds check
     for steps in [0, 1, 2, 3, 4, 7] {
         let actual = run_ping_pong_steps(device, N, steps)?;
@@ -423,7 +433,9 @@ fn check_ping_pong_odd_and_even_steps(device: &ComputeDevice) -> Result<(), Box<
     Ok(())
 }
 
-fn check_ping_pong_swap_exposes_other_buffer(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_ping_pong_swap_exposes_other_buffer(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     let a = device.buffer_from_slice(&[1.0_f32, 1.0], BufferUsage::ReadWrite)?;
     let b = device.buffer_from_slice(&[2.0_f32, 2.0], BufferUsage::ReadWrite)?;
     let mut pp = PingPong::new(a, b)?;
@@ -440,7 +452,9 @@ fn check_ping_pong_swap_exposes_other_buffer(device: &ComputeDevice) -> Result<(
     Ok(())
 }
 
-fn check_ping_pong_length_mismatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_ping_pong_length_mismatch(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     let a = device.buffer_from_slice(&[0.0_f32; 4], BufferUsage::ReadWrite)?;
     let b = device.buffer_from_slice(&[0.0_f32; 5], BufferUsage::ReadWrite)?;
     assert!(matches!(
@@ -450,7 +464,9 @@ fn check_ping_pong_length_mismatch(device: &ComputeDevice) -> Result<(), Box<dyn
     Ok(())
 }
 
-fn check_ping_pong_rejects_read_only(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_ping_pong_rejects_read_only(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     let a = device.buffer_from_slice(&[0.0_f32; 4], BufferUsage::ReadOnly)?;
     let b = device.buffer_from_slice(&[0.0_f32; 4], BufferUsage::ReadWrite)?;
     assert!(matches!(
@@ -499,4 +515,3 @@ gpu_tests! {
     ping_pong_length_mismatch => check_ping_pong_length_mismatch,
     ping_pong_rejects_read_only => check_ping_pong_rejects_read_only,
 }
-

@@ -15,10 +15,7 @@ pub enum ComputeError {
     ProgramLink(String),
 
     #[error("workgroup count {requested:?} exceeds hardware maximum {max:?}")]
-    WorkGroupCountExceeded {
-        requested: [u32; 3],
-        max: [u32; 3],
-    },
+    WorkGroupCountExceeded { requested: [u32; 3], max: [u32; 3] },
 
     #[error("total invocations {requested} exceeds max {max}")]
     InvocationsExceeded { requested: u32, max: u32 },
@@ -49,10 +46,10 @@ pub enum ComputeError {
     InvalidBinding { binding: u32, max: u32 },
 
     #[error("buffer is not the same length (front: {front}, back: {back})")]
-    BufferLengthMismatch {front: usize, back: usize},
+    BufferLengthMismatch { front: usize, back: usize },
 
     #[error("buffer usage invalid (must be {usage})")]
-    BufferInvalidUsage {usage: String},
+    BufferInvalidUsage { usage: String },
 
     #[error("devices don't match")]
     DeviceMismatch,

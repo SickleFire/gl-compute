@@ -54,10 +54,14 @@ impl<T: GpuPod> Buffer<T> {
     }
 
     /// Writes `data` starting at element `offset` (not byte offset).
-    pub fn write(&mut self, offset: usize, data: &[T]) -> Result<()>{
+    pub fn write(&mut self, offset: usize, data: &[T]) -> Result<()> {
         let end = offset.saturating_add(data.len());
         if end > self.len {
-            return Err(ComputeError::OutOfBounds { offset, len: data.len(), capacity: self.len });
+            return Err(ComputeError::OutOfBounds {
+                offset,
+                len: data.len(),
+                capacity: self.len,
+            });
         }
 
         if data.is_empty() {
@@ -77,7 +81,7 @@ impl<T: GpuPod> Buffer<T> {
     }
 
     /// Reads all elements back into a newly allocated `Vec<T>`.
-    pub fn read_vec(&self) -> Result<Vec<T>>{
+    pub fn read_vec(&self) -> Result<Vec<T>> {
         let mut out = vec![T::zeroed(); self.len];
         self.read_into(&mut out)?;
         Ok(out)
@@ -111,9 +115,9 @@ impl<T: GpuPod> Buffer<T> {
     }
 
     pub(crate) fn from_slice(
-        device: ComputeDevice, 
-        data: &[T], 
-        usage: BufferUsage
+        device: ComputeDevice,
+        data: &[T],
+        usage: BufferUsage,
     ) -> Result<Buffer<T>> {
         let size = gl_size::<T>(data.len())?;
         let bytes: &[u8] = bytemuck::cast_slice(data);
@@ -127,11 +131,7 @@ impl<T: GpuPod> Buffer<T> {
         })
     }
 
-    pub(crate) fn uninit(
-        device: ComputeDevice,
-        len: usize,
-        usage: BufferUsage,
-    ) -> Result<Self> {
+    pub(crate) fn uninit(device: ComputeDevice, len: usize, usage: BufferUsage) -> Result<Self> {
         let size = gl_size::<T>(len)?;
         let id = Self::alloc_buffer(&device, size, None, usage.to_gl_usage())?;
 
@@ -152,15 +152,15 @@ impl<T: GpuPod> Buffer<T> {
     ) -> Result<glow::Buffer> {
         let gl = &device.gl;
         unsafe {
-            let id = gl
-                .create_buffer()
-                .map_err(ComputeError::GlError)?;
+            let id = gl.create_buffer().map_err(ComputeError::GlError)?;
 
             while gl.get_error() != glow::NO_ERROR {}
 
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(id));
             match init_bytes {
-                Some(bytes) => gl.buffer_data_u8_slice(glow::SHADER_STORAGE_BUFFER, bytes, gl_usage),
+                Some(bytes) => {
+                    gl.buffer_data_u8_slice(glow::SHADER_STORAGE_BUFFER, bytes, gl_usage)
+                }
                 None => gl.buffer_data_size(glow::SHADER_STORAGE_BUFFER, size, gl_usage),
             }
             let error = gl.get_error();
@@ -177,7 +177,11 @@ impl<T: GpuPod> Buffer<T> {
     /// Reads `len` elements starting at element `offset`.
     pub fn read_range(&self, offset: usize, len: usize) -> Result<Vec<T>> {
         if offset.checked_add(len).is_none_or(|end| end > self.len) {
-            return Err(ComputeError::OutOfBounds { offset, len, capacity: self.len });
+            return Err(ComputeError::OutOfBounds {
+                offset,
+                len,
+                capacity: self.len,
+            });
         }
 
         let mut out = vec![T::zeroed(); len];

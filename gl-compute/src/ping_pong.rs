@@ -1,13 +1,13 @@
-use crate::GpuPod;
 use crate::Buffer;
 use crate::BufferUsage;
 use crate::ComputeError;
+use crate::GpuPod;
 pub struct PingPong<T: GpuPod> {
     buffers: [Buffer<T>; 2],
     front: usize, // index of the buffer currently holding "current" data
 }
 
-impl <T: GpuPod> PingPong<T> {
+impl<T: GpuPod> PingPong<T> {
     pub fn new(a: Buffer<T>, b: Buffer<T>) -> Result<Self, ComputeError> {
         if !std::rc::Rc::ptr_eq(&a.device.gl, &b.device.gl) {
             return Err(ComputeError::DeviceMismatch);
@@ -15,14 +15,22 @@ impl <T: GpuPod> PingPong<T> {
         if a.usage != BufferUsage::ReadWrite || b.usage != BufferUsage::ReadWrite {
             for b in [&a, &b] {
                 if b.usage != BufferUsage::ReadWrite {
-                    return Err(ComputeError::BufferInvalidUsage { usage: format!("{:?}", b.usage) });
+                    return Err(ComputeError::BufferInvalidUsage {
+                        usage: format!("{:?}", b.usage),
+                    });
                 }
             }
         }
         if a.len() != b.len() {
-            return Err(ComputeError::BufferLengthMismatch { front: a.len(), back: b.len() });
+            return Err(ComputeError::BufferLengthMismatch {
+                front: a.len(),
+                back: b.len(),
+            });
         }
-        Ok(Self { buffers: [a, b], front: 0 })
+        Ok(Self {
+            buffers: [a, b],
+            front: 0,
+        })
     }
 
     pub fn front(&self) -> &Buffer<T> {

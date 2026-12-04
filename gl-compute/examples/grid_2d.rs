@@ -1,9 +1,7 @@
 use gl_compute::{BufferUsage, ComputeDevice, Result};
 use glutin::config::ConfigTemplateBuilder;
-use glutin::context::{
-    ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version,
-};
-use glutin::display::{GetGlDisplay, Display};
+use glutin::context::{ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version};
+use glutin::display::{Display, GetGlDisplay};
 use glutin::prelude::*;
 use glutin::surface::{Surface, SurfaceAttributesBuilder, WindowSurface};
 use glutin_winit::DisplayBuilder;
@@ -166,7 +164,10 @@ fn run_grid_2d(device: &ComputeDevice) -> Result<()> {
         "Dispatched {}x{} grid in ({}, {}, 1) workgroups. Max diff vs CPU: {:.2e}",
         WIDTH, HEIGHT, groups_x, groups_y, max_diff
     );
-    assert!(max_diff < 1e-4, "2D GPU output diverged: max_diff={max_diff}");
+    assert!(
+        max_diff < 1e-4,
+        "2D GPU output diverged: max_diff={max_diff}"
+    );
 
     let bottom_right = ((HEIGHT - 1) * WIDTH + (WIDTH - 1)) as usize;
     println!(
@@ -183,9 +184,8 @@ fn run_grid_2d(device: &ComputeDevice) -> Result<()> {
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let holder = create_gl_context()?; // creates the context and makes it current
 
-    let device = unsafe {
-        ComputeDevice::from_loader_function(|name| holder.get_proc_address(name))
-    }?;
+    let device =
+        unsafe { ComputeDevice::from_loader_function(|name| holder.get_proc_address(name)) }?;
 
     run_grid_2d(&device)?;
     Ok(())

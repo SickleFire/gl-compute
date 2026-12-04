@@ -1,12 +1,12 @@
-use std::collections::HashMap;
 use std::cell::RefCell;
+use std::collections::HashMap;
 
-use crate::ComputeError;
 use crate::buffer::{Buffer, GpuPod};
 use crate::device::ComputeDevice;
 use crate::error::Result;
+use crate::ComputeError;
 use bitflags::bitflags;
-use glow::{COMPUTE_SHADER, HasContext, UniformLocation};
+use glow::{HasContext, UniformLocation, COMPUTE_SHADER};
 
 bitflags! {
     /// Flags wrapping `glMemoryBarrier` bitmasks.
@@ -55,22 +55,34 @@ uniform_from! {
 }
 
 impl From<f32> for UniformValue {
-    fn from(v: f32) -> Self { Self::Float(v) }
+    fn from(v: f32) -> Self {
+        Self::Float(v)
+    }
 }
 impl From<i32> for UniformValue {
-    fn from(v: i32) -> Self { Self::Int(v) }
+    fn from(v: i32) -> Self {
+        Self::Int(v)
+    }
 }
 impl From<u32> for UniformValue {
-    fn from(v: u32) -> Self { Self::Uint(v) }
+    fn from(v: u32) -> Self {
+        Self::Uint(v)
+    }
 }
 impl From<[f32; 4]> for UniformValue {
-    fn from(v: [f32; 4]) -> Self { Self::Vec4(v) }
+    fn from(v: [f32; 4]) -> Self {
+        Self::Vec4(v)
+    }
 }
 impl From<[f32; 2]> for UniformValue {
-    fn from(v: [f32; 2]) -> Self { Self::Vec2(v) }
+    fn from(v: [f32; 2]) -> Self {
+        Self::Vec2(v)
+    }
 }
 impl From<[f32; 3]> for UniformValue {
-    fn from(v: [f32; 3]) -> Self { Self::Vec3(v) }
+    fn from(v: [f32; 3]) -> Self {
+        Self::Vec3(v)
+    }
 }
 
 pub struct Kernel {
@@ -87,12 +99,11 @@ impl Kernel {
 
     ///Return uniform location
     pub(crate) fn uniform_location(&self, name: &str) -> Option<UniformLocation> {
-        *self.uniforms
-        .borrow_mut()
-        .entry(name.to_string())
-        .or_insert_with(|| unsafe {
-            self.device.gl.get_uniform_location(self.program, name)
-        })
+        *self
+            .uniforms
+            .borrow_mut()
+            .entry(name.to_string())
+            .or_insert_with(|| unsafe { self.device.gl.get_uniform_location(self.program, name) })
     }
 
     /// Check if name has uniform
@@ -104,15 +115,17 @@ impl Kernel {
         DispatchBuilder {
             kernel: self,
             barrier: Barrier::SHADER_STORAGE | Barrier::BUFFER_UPDATE,
-            invalid_binding: None
+            invalid_binding: None,
         }
     }
 
     ///Start from glsl source
-    pub(crate) fn from_glsl(device: ComputeDevice, glsl_source: &str) -> Result<Kernel>{
+    pub(crate) fn from_glsl(device: ComputeDevice, glsl_source: &str) -> Result<Kernel> {
         let gl = &device.gl;
         unsafe {
-            let shader = gl.create_shader(COMPUTE_SHADER).map_err(ComputeError::GlError)?;
+            let shader = gl
+                .create_shader(COMPUTE_SHADER)
+                .map_err(ComputeError::GlError)?;
             gl.shader_source(shader, glsl_source);
             gl.compile_shader(shader);
 
@@ -126,7 +139,7 @@ impl Kernel {
                 Ok(p) => p,
                 Err(e) => {
                     gl.delete_shader(shader);
-                    return Err(ComputeError::ProgramLink(e))
+                    return Err(ComputeError::ProgramLink(e));
                 }
             };
 
@@ -149,7 +162,12 @@ impl Kernel {
             );
             let local_size = size.map(|n| n as u32);
 
-            Ok(Self { device, program, uniforms: RefCell::new(HashMap::new()), local_size})
+            Ok(Self {
+                device,
+                program,
+                uniforms: RefCell::new(HashMap::new()),
+                local_size,
+            })
         }
     }
 
@@ -173,7 +191,7 @@ impl Drop for Kernel {
 pub struct DispatchBuilder<'a> {
     pub(crate) kernel: &'a Kernel,
     pub(crate) barrier: Barrier,
-    invalid_binding: Option<u32>
+    invalid_binding: Option<u32>,
 }
 
 impl<'a> DispatchBuilder<'a> {
@@ -212,7 +230,11 @@ impl<'a> DispatchBuilder<'a> {
     }
 
     /// Sets a named GLSL uniform value on this kernel's program.
-    pub fn set_uniform<U: Into<UniformValue>>(&mut self, name: &str, value: U) -> Result<&mut Self> {
+    pub fn set_uniform<U: Into<UniformValue>>(
+        &mut self,
+        name: &str,
+        value: U,
+    ) -> Result<&mut Self> {
         let Some(loc) = self.kernel.uniform_location(name) else {
             return Err(ComputeError::UniformNotFound {
                 name: name.to_string(),
@@ -323,7 +345,6 @@ impl<'a> DispatchBuilder<'a> {
         let [x, y, _] = self.kernel.local_size;
         self.run_groups(width.div_ceil(x), height.div_ceil(y), 1)
     }
-
 
     /// Dispatches enough groups to cover a `width` x `height` x `depth` volume.
     pub fn run_3d(&mut self, width: u32, height: u32, depth: u32) -> Result<()> {

@@ -37,7 +37,7 @@ impl ComputeDevice {
             } else {
                 "OpenGL"
             };
-            return Err(crate::ComputeError::UnsupportedContext { 
+            return Err(crate::ComputeError::UnsupportedContext {
                 found: format!("{kind} {}.{}", ver.major, ver.minor),
             });
         }
@@ -57,7 +57,7 @@ impl ComputeDevice {
                 gl.get_parameter_i32(glow::MAX_COMPUTE_WORK_GROUP_INVOCATIONS) as u32;
             let max_shader_storage_buffer_bindings =
                 gl.get_parameter_i32(glow::MAX_SHADER_STORAGE_BUFFER_BINDINGS) as u32;
-        
+
             DeviceCaps {
                 max_work_group_size,
                 max_work_group_count,
@@ -92,7 +92,9 @@ impl ComputeDevice {
     where
         F: Fn(u32, u32, u32, u32, &str) + Send + Sync + 'static,
     {
-        let Some(gl) = Rc::get_mut(&mut self.gl) else { return false };
+        let Some(gl) = Rc::get_mut(&mut self.gl) else {
+            return false;
+        };
         if !gl.supports_debug() {
             return false;
         }
@@ -119,12 +121,12 @@ impl ComputeDevice {
     }
 
     /// Allocates an uninitialized GPU buffer with room for `len` elements of `T`.
-    pub fn buffer_uninit<T: GpuPod>(&self, len: usize, usage: BufferUsage) -> Result<Buffer<T>>{
+    pub fn buffer_uninit<T: GpuPod>(&self, len: usize, usage: BufferUsage) -> Result<Buffer<T>> {
         Buffer::uninit(self.clone(), len, usage)
     }
 
     /// Compiles and links a GLSL compute shader source string.
-    pub fn create_kernel_from_glsl(&self, glsl_source: &str) -> Result<Kernel>{
+    pub fn create_kernel_from_glsl(&self, glsl_source: &str) -> Result<Kernel> {
         Kernel::from_glsl(self.clone(), glsl_source)
     }
 
@@ -141,5 +143,3 @@ impl ComputeDevice {
         }
     }
 }
-
-

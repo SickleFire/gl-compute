@@ -1,10 +1,8 @@
 use gl_compute::{BufferUsage, ComputeDevice, Result};
 use glutin::config::ConfigTemplateBuilder;
-use glutin::context::{
-    ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version,
-};
-use glutin::display::GetGlDisplay;
+use glutin::context::{ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version};
 use glutin::display::Display;
+use glutin::display::GetGlDisplay;
 use glutin::prelude::*;
 use glutin::surface::{Surface, SurfaceAttributesBuilder, WindowSurface};
 use glutin_winit::DisplayBuilder;
@@ -115,7 +113,6 @@ fn create_gl_context() -> std::result::Result<GlContextHolder, Box<dyn std::erro
     })
 }
 
-
 fn run_saxpy(device: &ComputeDevice) -> Result<()> {
     const N: usize = 10_000;
     const LOCAL_SIZE_X: u32 = 256;
@@ -150,21 +147,30 @@ fn run_saxpy(device: &ComputeDevice) -> Result<()> {
         .map(|(a, b)| (a - b).abs())
         .fold(0.0_f32, f32::max);
 
-    println!("Dispatched {} elements (local_size_x = {}). Max diff vs CPU: {:.2e}", N, LOCAL_SIZE_X, max_diff);
-    assert!(max_diff < 1e-4, "GPU output diverged from CPU reference: max_diff={max_diff}");
-    println!("SAXPY verification passed! Sample y[0]={}, y[{}]={}", actual_y[0], N - 1, actual_y[N - 1]);
+    println!(
+        "Dispatched {} elements (local_size_x = {}). Max diff vs CPU: {:.2e}",
+        N, LOCAL_SIZE_X, max_diff
+    );
+    assert!(
+        max_diff < 1e-4,
+        "GPU output diverged from CPU reference: max_diff={max_diff}"
+    );
+    println!(
+        "SAXPY verification passed! Sample y[0]={}, y[{}]={}",
+        actual_y[0],
+        N - 1,
+        actual_y[N - 1]
+    );
 
     Ok(())
 }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let holder = create_gl_context()?;
-    let device = unsafe {
-        ComputeDevice::from_loader_function(|name| holder.get_proc_address(name))
-    }?;
+    let device =
+        unsafe { ComputeDevice::from_loader_function(|name| holder.get_proc_address(name)) }?;
     println!("Device caps: {:?}", device.caps());
 
     run_saxpy(&device)?;
     Ok(())
 }
-
