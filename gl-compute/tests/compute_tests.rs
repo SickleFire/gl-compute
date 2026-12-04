@@ -173,7 +173,6 @@ fn check_non_multiple_of_256_dispatch(
     device: &ComputeDevice,
 ) -> Result<(), Box<dyn std::error::Error>> {
     const N: usize = 777;
-    const LOCAL_SIZE_X: u32 = 256;
     let factor: f32 = 3.0;
 
     let input: Vec<f32> = (0..N).map(|i| i as f32 + 1.0).collect();
@@ -349,7 +348,6 @@ fn check_chained_multipass_with_barrier(
     device: &ComputeDevice,
 ) -> Result<(), Box<dyn std::error::Error>> {
     const N: usize = 1024;
-    const LOCAL_SIZE_X: u32 = 256;
     let factor: f32 = 2.0;
     let bias: f32 = 5.5;
 

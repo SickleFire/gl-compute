@@ -5,7 +5,7 @@ use glutin::display::GetGlDisplay;
 use glutin::prelude::*;
 use glutin::surface::{SurfaceAttributesBuilder, WindowSurface};
 use glutin_winit::DisplayBuilder;
-use raw_window_handle::HasRawWindowHandle;
+use raw_window_handle::HasWindowHandle;
 use std::ffi::CString;
 use std::num::NonZeroU32;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -52,16 +52,17 @@ fn gl_thread(jobs: mpsc::Receiver<Job>) -> Result<(), Box<dyn std::error::Error>
 
     let window = window.expect("window was requested");
     let display = config.display();
-    let handle = window.raw_window_handle()?;
+    let handle = window.window_handle()?;
+    let raw_window_handle = handle.as_raw();
 
     let context_attrs = ContextAttributesBuilder::new()
         .with_context_api(ContextApi::OpenGl(Some(Version::new(4, 3))))
-        .build(Some(handle));
+        .build(Some(raw_window_handle));
     // SAFETY: `handle` belongs to `window`, which is still alive.
     let context = unsafe { display.create_context(&config, &context_attrs)? };
 
     let one = NonZeroU32::new(1).unwrap();
-    let surface_attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(handle, one, one);
+    let surface_attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(raw_window_handle, one, one);
     // SAFETY: as above.
     let surface = unsafe { display.create_window_surface(&config, &surface_attrs)? };
     let _context = context.make_current(&surface)?;

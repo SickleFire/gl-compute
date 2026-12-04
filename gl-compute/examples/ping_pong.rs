@@ -5,7 +5,7 @@ use glutin::display::{Display, GetGlDisplay};
 use glutin::prelude::*;
 use glutin::surface::{Surface, SurfaceAttributesBuilder, WindowSurface};
 use glutin_winit::DisplayBuilder;
-use raw_window_handle::HasRawWindowHandle;
+use raw_window_handle::HasWindowHandle as _;
 use std::ffi::CString;
 use std::num::NonZeroU32;
 use winit::event_loop::EventLoop;
@@ -79,7 +79,8 @@ fn create_gl_context() -> std::result::Result<GlContextHolder, Box<dyn std::erro
 
     let window = window.expect("Window should exist when window attributes are provided");
     let gl_display = gl_config.display();
-    let raw_window_handle = window.raw_window_handle()?;
+    let window_handle = window.window_handle()?;
+    let raw_window_handle = window_handle.as_raw();
 
     let context_attrs = ContextAttributesBuilder::new()
         .with_context_api(ContextApi::OpenGl(Some(Version::new(4, 3))))
