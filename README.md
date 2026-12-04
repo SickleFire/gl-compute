@@ -52,7 +52,7 @@ kernel
     .dispatch()
     .bind_buffer(0, &buf)
     .set_uniform("len", 4u32)?
-    .run_1d(4, 64)?; // element count, local_size_x
+    .run_1d(4)?; // element count
 
 device.finish();
 assert_eq!(buf.read_vec()?, [2.0, 4.0, 6.0, 8.0]);
@@ -72,3 +72,7 @@ Both compare the GPU output against a CPU reference.
 ## Roadmap
 
 - Procedural macros for simpler kernel compilation and pipeline bindings.
+
+## License
+
+Licensed under the MIT License. See [LICENSE](LICENSE).
