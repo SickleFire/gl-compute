@@ -21,6 +21,7 @@ pub struct DeviceCaps {
 pub struct ComputeDevice {
     pub(crate) gl: Rc<glow::Context>,
     pub(crate) caps: DeviceCaps,
+    pub(crate) embedded: bool,
 }
 
 impl ComputeDevice {
@@ -32,6 +33,8 @@ impl ComputeDevice {
         } else {
             ver.major > 4 || (ver.major == 4 && ver.minor >= 3)
         };
+
+        let embedded = ver.is_embedded;
 
         if !supported {
             let kind = if ver.is_embedded {
@@ -71,6 +74,7 @@ impl ComputeDevice {
         Ok(Self {
             gl: Rc::new(gl),
             caps,
+            embedded,
         })
     }
 
@@ -141,6 +145,38 @@ impl ComputeDevice {
             source: e,
         })?;
         self.create_kernel_from_glsl(&source)
+    }
+
+    /// True when running on OpenGL ES rather than desktop OpenGL.
+    pub fn is_gles(&self) -> bool {
+        self.embedded
+    }
+
+    /// The `#version` line matching this context.
+    pub fn glsl_version_header(&self) -> &'static str {
+        if self.embedded {
+            "#version 310 es\n"
+        } else {
+            "#version 430 core\n"
+        }
+    }
+
+    /// Compiles a compute shader written *without* a `#version` line,
+    /// prepending the right one for this context.
+    pub fn create_kernel_portable(&self, body: &str) -> Result<Kernel> {
+        // `#line 1` keeps compiler error line numbers matching `body`.
+        let src = format!("{}#line 1\n{body}", self.glsl_version_header());
+        self.create_kernel_from_glsl(&src)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn create_kernel_portable_from_file<P: AsRef<std::path::Path>>(&self, path: P) -> Result<Kernel> {
+        let path = path.as_ref();
+        let body = std::fs::read_to_string(path).map_err(|e| crate::ComputeError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+        self.create_kernel_portable(&body)
     }
 
     /// Issues a memory barrier for earlier dispatches.

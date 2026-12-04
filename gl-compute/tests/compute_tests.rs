@@ -514,6 +514,67 @@ fn check_broken_comp_file_fails_to_compile(
     }
 }
 
+fn check_mapped_roundtrip(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let mut buf = device.buffer_from_slice(&[1.0_f32, 2.0, 3.0, 4.0], BufferUsage::ReadWrite)?;
+
+    {
+        let mut m = buf.map_read_write()?;
+        m[1] = 20.0;
+        for v in m.iter_mut() {
+            *v += 1.0;
+        }
+    } // unmapped here
+
+    assert_eq!(buf.read_vec()?, [2.0, 21.0, 4.0, 5.0]);
+
+    {
+        let m = buf.map_read()?;
+        assert_eq!(&*m, &[2.0, 21.0, 4.0, 5.0]);
+    }
+
+    {
+        let mut m = buf.map_write()?;
+        m.write(2, &[40.0, 50.0])?;
+        assert!(m.write(3, &[1.0, 2.0]).is_err());
+    }
+    assert_eq!(buf.read_vec()?, [2.0, 21.0, 40.0, 50.0]);
+    Ok(())
+}
+
+fn check_mapped_zero_length(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let mut buf = device.buffer_uninit::<f32>(0, BufferUsage::ReadWrite)?;
+    assert!(buf.map_read()?.is_empty());
+    assert!(buf.map_write()?.as_mut_slice().is_empty());
+    assert!(buf.map_read_write()?.is_empty());
+    Ok(())
+}
+
+fn check_mapped_write_then_dispatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    const N: usize = 300;
+    let mut buf = device.buffer_uninit::<f32>(N, BufferUsage::ReadWrite)?;
+    {
+        let mut m = buf.map_write_discard()?;
+        for (i, v) in m.as_mut_slice().iter_mut().enumerate() {
+            *v = i as f32;
+        }
+    }
+
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform("factor", 2.0_f32)?
+        .set_uniform("len", N as u32)?
+        .run_1d(N as u32)?;
+    device.finish();
+
+    let m = buf.map_read()?;
+    for (i, v) in m.iter().enumerate() {
+        assert_eq!(*v, i as f32 * 2.0);
+    }
+    Ok(())
+}
+
 macro_rules! gpu_tests {
     ($($test:ident => $check:ident),* $(,)?) => {
         $(
@@ -547,4 +608,7 @@ gpu_tests! {
     missing_file_returns_io_error => check_missing_file_returns_io_error,
     loads_valid_comp_file => check_loads_valid_comp_file,
     broken_comp_file_fails_to_compile => check_broken_comp_file_fails_to_compile,
+    mapped_roundtrip => check_mapped_roundtrip,
+    mapped_zero_length => check_mapped_zero_length,
+    mapped_write_then_dispatch => check_mapped_write_then_dispatch,
 }

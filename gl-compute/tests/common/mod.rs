@@ -1,3 +1,6 @@
+// Each test binary uses only one of the two public functions.
+#![allow(dead_code)]
+
 use gl_compute::ComputeDevice;
 use glutin::config::ConfigTemplateBuilder;
 use glutin::context::{ContextApi, ContextAttributesBuilder, Version};
@@ -16,18 +19,40 @@ use winit::window::WindowAttributes;
 
 type Job = Box<dyn FnOnce(&ComputeDevice) + Send>;
 
-/// Runs `test` on the shared GL thread and re-raises any panic here.
+/// Runs `test` on a desktop OpenGL 4.3 context.
 pub fn with_device<F>(test: F)
 where
     F: FnOnce(&ComputeDevice) + Send + 'static,
 {
-    static GL_THREAD: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
-    let jobs = GL_THREAD.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Job>();
-        std::thread::spawn(move || gl_thread(rx).expect("GL setup failed"));
-        tx
-    });
+    static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+    let api = ContextApi::OpenGl(Some(Version::new(4, 3)));
+    run_on(JOBS.get_or_init(|| spawn_gl_thread(api)), test);
+}
 
+/// Runs `test` on an OpenGL ES 3.1 context.
+pub fn with_gles_device<F>(test: F)
+where
+    F: FnOnce(&ComputeDevice) + Send + 'static,
+{
+    static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+    let api = ContextApi::Gles(Some(Version::new(3, 1)));
+    run_on(JOBS.get_or_init(|| spawn_gl_thread(api)), |device| {
+        assert!(device.is_gles(), "expected an OpenGL ES context");
+        test(device);
+    });
+}
+
+fn spawn_gl_thread(api: ContextApi) -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    std::thread::spawn(move || gl_thread(api, rx).expect("GL setup failed"));
+    tx
+}
+
+/// Runs `test` on the given GL thread and re-raises any panic here.
+fn run_on<F>(jobs: &mpsc::Sender<Job>, test: F)
+where
+    F: FnOnce(&ComputeDevice) + Send + 'static,
+{
     let (done_tx, done_rx) = mpsc::channel();
     jobs.send(Box::new(move |device: &ComputeDevice| {
         let result = catch_unwind(AssertUnwindSafe(|| test(device)));
@@ -40,7 +65,10 @@ where
     }
 }
 
-fn gl_thread(jobs: mpsc::Receiver<Job>) -> Result<(), Box<dyn std::error::Error>> {
+fn gl_thread(
+    api: ContextApi,
+    jobs: mpsc::Receiver<Job>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoop::builder().with_any_thread(true).build()?;
     let window_attrs = WindowAttributes::default().with_visible(false);
 
@@ -56,13 +84,14 @@ fn gl_thread(jobs: mpsc::Receiver<Job>) -> Result<(), Box<dyn std::error::Error>
     let raw_window_handle = handle.as_raw();
 
     let context_attrs = ContextAttributesBuilder::new()
-        .with_context_api(ContextApi::OpenGl(Some(Version::new(4, 3))))
+        .with_context_api(api)
         .build(Some(raw_window_handle));
     // SAFETY: `handle` belongs to `window`, which is still alive.
     let context = unsafe { display.create_context(&config, &context_attrs)? };
 
     let one = NonZeroU32::new(1).unwrap();
-    let surface_attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(raw_window_handle, one, one);
+    let surface_attrs =
+        SurfaceAttributesBuilder::<WindowSurface>::new().build(raw_window_handle, one, one);
     // SAFETY: as above.
     let surface = unsafe { display.create_window_surface(&config, &surface_attrs)? };
     let _context = context.make_current(&surface)?;

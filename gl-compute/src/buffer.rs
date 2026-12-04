@@ -96,22 +96,7 @@ impl<T: GpuPod> Buffer<T> {
                 capacity: self.len,
             });
         }
-
-        if self.len == 0 {
-            return Ok(());
-        }
-
-        let out_bytes: &mut [u8] = bytemuck::cast_slice_mut(out);
-        let gl = &self.device.gl;
-
-        // SAFETY: `out_bytes` matches `self.byte_len()` and `self.id` is a live storage buffer.
-        unsafe {
-            gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(self.id));
-            gl.get_buffer_sub_data(glow::SHADER_STORAGE_BUFFER, 0, out_bytes);
-            gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, None);
-        }
-
-        Ok(())
+        self.read_mapped(0, out)
     }
 
     pub(crate) fn from_slice(
@@ -183,23 +168,8 @@ impl<T: GpuPod> Buffer<T> {
                 capacity: self.len,
             });
         }
-
         let mut out = vec![T::zeroed(); len];
-        if len == 0 {
-            return Ok(out);
-        }
-
-        let byte_offset = gl_size::<T>(offset)?;
-        let out_bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut out);
-        let gl = &self.device.gl;
-
-        // SAFETY: the range was checked to lie within this live buffer.
-        unsafe {
-            gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(self.id));
-            gl.get_buffer_sub_data(glow::SHADER_STORAGE_BUFFER, byte_offset, out_bytes);
-            gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, None);
-        }
-
+        self.read_mapped(offset, &mut out)?;
         Ok(out)
     }
 
@@ -209,6 +179,19 @@ impl<T: GpuPod> Buffer<T> {
         if gl.supports_debug() {
             unsafe { gl.object_label(glow::BUFFER, self.id.0.get(), Some(label)) }
         }
+    }
+
+    /// Copies `out.len()` elements starting at element `offset` into `out`.
+    /// Maps instead of `glGetBufferSubData`, which doesn't exist in GLES.
+    fn read_mapped(&self, offset: usize, out: &mut [T]) -> Result<()> {
+        let Some(ptr) = crate::mapped::map_range(self, offset, out.len(), glow::MAP_READ_BIT)? else {
+            return Ok(()); // zero-length
+        };
+        // SAFETY: the mapping covers exactly `out.len()` elements until `unmap`.
+        let src = unsafe { std::slice::from_raw_parts(ptr.as_ptr(), out.len()) };
+        out.copy_from_slice(src);
+        crate::mapped::unmap(self);
+        Ok(())
     }
 }
 
@@ -220,8 +203,10 @@ impl<T: GpuPod> Drop for Buffer<T> {
     }
 }
 
-fn gl_size<T>(len: usize) -> Result<i32> {
+pub(crate) fn gl_size<T>(len: usize) -> Result<i32> {
     len.checked_mul(std::mem::size_of::<T>())
         .and_then(|n| i32::try_from(n).ok())
         .ok_or(ComputeError::BufferTooLarge)
 }
+
+

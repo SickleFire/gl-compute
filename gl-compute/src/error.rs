@@ -56,4 +56,7 @@ pub enum ComputeError {
 
     #[error("failed to read shader file {}: {source}", path.display())]
     Io { path: std::path::PathBuf, #[source] source: std::io::Error },
+
+    #[error("failed to map buffer (GL error {0:#x})")]
+    MapFailed(u32),
 }
