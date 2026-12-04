@@ -41,4 +41,10 @@ pub enum ComputeError {
 
     #[error("uniform '{name}' rejected the value (type mismatch?)")]
     UniformTypeMismatch { name: String },
+
+    #[error("buffer allocation failed (GL error {0:#x})")]
+    AllocationFailed(u32),
+
+    #[error("binding {binding} is out of range (limit {max})")]
+    InvalidBinding { binding: u32, max: u32 },
 }

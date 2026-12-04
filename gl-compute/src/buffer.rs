@@ -156,13 +156,20 @@ impl<T: GpuPod> Buffer<T> {
                 .create_buffer()
                 .map_err(ComputeError::GlError)?;
 
+            while gl.get_error() != glow::NO_ERROR {}
+
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(id));
             match init_bytes {
                 Some(bytes) => gl.buffer_data_u8_slice(glow::SHADER_STORAGE_BUFFER, bytes, gl_usage),
                 None => gl.buffer_data_size(glow::SHADER_STORAGE_BUFFER, size, gl_usage),
             }
+            let error = gl.get_error();
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, None);
 
+            if error != glow::NO_ERROR {
+                gl.delete_buffer(id);
+                return Err(ComputeError::AllocationFailed(error));
+            }
             Ok(id)
         }
     }
@@ -190,6 +197,14 @@ impl<T: GpuPod> Buffer<T> {
         }
 
         Ok(out)
+    }
+
+    /// Names this buffer in debug messages and tools such as RenderDoc.
+    pub fn set_label(&self, label: &str) {
+        let gl = &self.device.gl;
+        if gl.supports_debug() {
+            unsafe { gl.object_label(glow::BUFFER, self.id.0.get(), Some(label)) }
+        }
     }
 }
 

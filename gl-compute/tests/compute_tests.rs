@@ -261,6 +261,16 @@ fn check_no_barrier(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+fn check_invalid_binding(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[1.0_f32], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    let max = device.caps().max_shader_storage_buffer_bindings;
+
+    let result = kernel.dispatch().bind_buffer(max, &buf).run_1d(1);
+    assert!(matches!(result, Err(ComputeError::InvalidBinding { .. })));
+    Ok(())
+}
+
 macro_rules! gpu_tests {
     ($($test:ident => $check:ident),* $(,)?) => {
         $(
@@ -286,6 +296,7 @@ gpu_tests! {
     uniform_variants => check_uniform_variants,
     set_uniform_if_present => check_set_uniform_if_present,
     no_barrier => check_no_barrier,
+    invalid_binding => check_invalid_binding,
 }
 
 

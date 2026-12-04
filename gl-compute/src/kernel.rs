@@ -105,6 +105,7 @@ impl Kernel {
         DispatchBuilder {
             kernel: self,
             barrier: Barrier::SHADER_STORAGE | Barrier::BUFFER_UPDATE,
+            invalid_binding: None
         }
     }
 
@@ -152,6 +153,14 @@ impl Kernel {
             Ok(Self { device, program, uniforms: RefCell::new(HashMap::new()), local_size})
         }
     }
+
+    /// Names this buffer in debug messages and tools such as RenderDoc.
+    pub fn set_label(&self, label: &str) {
+        let gl = &self.device.gl;
+        if gl.supports_debug() {
+            unsafe { gl.object_label(glow::PROGRAM, self.program.0.get(), Some(label)) }
+        }
+    }
 }
 
 impl Drop for Kernel {
@@ -165,6 +174,7 @@ impl Drop for Kernel {
 pub struct DispatchBuilder<'a> {
     pub(crate) kernel: &'a Kernel,
     pub(crate) barrier: Barrier,
+    invalid_binding: Option<u32>
 }
 
 impl<'a> DispatchBuilder<'a> {
@@ -185,6 +195,12 @@ impl<'a> DispatchBuilder<'a> {
             std::rc::Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl),
             "buffer and kernel belong to different devices"
         );
+
+        if binding >= self.kernel.device.caps.max_shader_storage_buffer_bindings {
+            self.invalid_binding = Some(binding);
+            return self;
+        }
+
         // SAFETY: `buffer.id` is a live buffer on the same context.
         unsafe {
             self.kernel.device.gl.bind_buffer_base(
@@ -269,6 +285,11 @@ impl<'a> DispatchBuilder<'a> {
 
     /// Dispatches `(groups_x, groups_y, groups_z)` workgroups.
     pub fn run_groups(&mut self, groups_x: u32, groups_y: u32, groups_z: u32) -> Result<()> {
+        if let Some(binding) = self.invalid_binding {
+            let max = self.kernel.device.caps.max_shader_storage_buffer_bindings;
+            return Err(ComputeError::InvalidBinding { binding, max });
+        }
+
         let max = self.kernel.device.caps().max_work_group_count;
         if groups_x > max[0] || groups_y > max[1] || groups_z > max[2] {
             return Err(ComputeError::WorkGroupCountExceeded {

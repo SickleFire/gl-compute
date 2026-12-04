@@ -86,6 +86,24 @@ impl ComputeDevice {
         Self::new(context)
     }
 
+    /// Sends GL debug messages to `callback`. Returns `false` if unsupported,
+    /// or if the device was already cloned or has live buffers or kernels.
+    pub fn set_debug_callback<F>(&mut self, callback: F) -> bool
+    where
+        F: Fn(u32, u32, u32, u32, &str) + Send + Sync + 'static,
+    {
+        let Some(gl) = Rc::get_mut(&mut self.gl) else { return false };
+        if !gl.supports_debug() {
+            return false;
+        }
+        unsafe {
+            gl.enable(glow::DEBUG_OUTPUT);
+            gl.enable(glow::DEBUG_OUTPUT_SYNCHRONOUS);
+            gl.debug_message_callback(callback);
+        }
+        true
+    }
+
     /// Returns queried OpenGL compute capability limits.
     pub fn caps(&self) -> DeviceCaps {
         return self.caps;
