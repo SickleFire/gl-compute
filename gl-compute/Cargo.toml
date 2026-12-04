@@ -5,7 +5,7 @@ edition = "2021"
 description = "A lightweight OpenGL compute shader library built on glow"
 license = "MIT"
 repository = "https://github.com/SickleFire/gl-compute"
-readme = "README.md"
+readme = "../README.md"
 keywords = ["opengl", "compute", "gpu", "gpgpu", "shader"]
 categories = ["graphics", "rendering"]
 
