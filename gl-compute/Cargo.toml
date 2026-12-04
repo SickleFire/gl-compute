@@ -14,6 +14,18 @@ name = "saxpy"
 path = "examples/saxpy.rs"
 
 [[example]]
+name = "matrix"
+path = "examples/matrix_multiplication.rs"
+
+[[example]]
+name = "ping_pong"
+path = "examples/ping_pong.rs"
+
+[[example]]
+name = "reduction"
+path = "examples/reduction.rs"
+
+[[example]]
 name = "grid_2d"
 path = "examples/grid_2d.rs"
 
