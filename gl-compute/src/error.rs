@@ -53,4 +53,7 @@ pub enum ComputeError {
 
     #[error("devices don't match")]
     DeviceMismatch,
+
+    #[error("failed to read shader file {}: {source}", path.display())]
+    Io { path: std::path::PathBuf, #[source] source: std::io::Error },
 }

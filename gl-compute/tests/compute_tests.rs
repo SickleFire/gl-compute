@@ -90,6 +90,12 @@ void main() {
 }
 "#;
 
+const SHADER_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../shaders");
+
+fn shader_path(name: &str) -> String {
+    return format!("{SHADER_DIR}/{name}")
+}
+
 fn check_buffer_write_and_read_roundtrip(
     device: &ComputeDevice,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -482,6 +488,32 @@ fn check_ping_pong_rejects_read_only(
     Ok(())
 }
 
+fn check_missing_file_returns_io_error(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let result = device.create_kernel_from_file(shader_path("does_not_exist.comp"));
+    assert!(matches!(result, Err(ComputeError::Io { .. })));
+    Ok(())
+}
+
+fn check_loads_valid_comp_file(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    device.create_kernel_from_file(shader_path("double.comp"))?;
+    Ok(())
+}
+
+fn check_broken_comp_file_fails_to_compile(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let path = shader_path("broken.comp");
+    match device.create_kernel_from_file(&path) {
+        Err(ComputeError::ShaderCompile(_)) => Ok(()),
+        Err(other) => panic!("expected ShaderCompile for {path}, got {other:?}"),
+        Ok(_) => panic!("{path} compiled but should have failed"),
+    }
+}
+
 macro_rules! gpu_tests {
     ($($test:ident => $check:ident),* $(,)?) => {
         $(
@@ -512,4 +544,7 @@ gpu_tests! {
     ping_pong_swap_exposes_other_buffer => check_ping_pong_swap_exposes_other_buffer,
     ping_pong_length_mismatch => check_ping_pong_length_mismatch,
     ping_pong_rejects_read_only => check_ping_pong_rejects_read_only,
+    missing_file_returns_io_error => check_missing_file_returns_io_error,
+    loads_valid_comp_file => check_loads_valid_comp_file,
+    broken_comp_file_fails_to_compile => check_broken_comp_file_fails_to_compile,
 }

@@ -4,7 +4,9 @@ use crate::buffer::{Buffer, BufferUsage, GpuPod};
 use crate::error::Result;
 use crate::kernel::Kernel;
 use crate::Barrier;
+
 use std::rc::Rc;
+use std::path::Path;
 
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +130,17 @@ impl ComputeDevice {
     /// Compiles and links a GLSL compute shader source string.
     pub fn create_kernel_from_glsl(&self, glsl_source: &str) -> Result<Kernel> {
         Kernel::from_glsl(self.clone(), glsl_source)
+    }
+
+    /// Reads a GLSL compute shader from a `.comp` file, then compiles and links it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn create_kernel_from_file<P: AsRef<Path>>(&self, path: P) -> Result<Kernel> {
+        let path = path.as_ref();
+        let source = std::fs::read_to_string(path).map_err(|e| crate::ComputeError::Io {
+            path: path.to_path_buf(),
+            source: e,
+        })?;
+        self.create_kernel_from_glsl(&source)
     }
 
     /// Issues a memory barrier for earlier dispatches.
