@@ -176,7 +176,7 @@ impl<T: GpuPod> Buffer<T> {
 
     /// Reads `len` elements starting at element `offset`.
     pub fn read_range(&self, offset: usize, len: usize) -> Result<Vec<T>> {
-        if offset.checked_add(len).map_or(true, |end| end > self.len) {
+        if offset.checked_add(len).is_none_or(|end| end > self.len) {
             return Err(ComputeError::OutOfBounds { offset, len, capacity: self.len });
         }
 

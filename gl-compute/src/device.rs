@@ -106,7 +106,7 @@ impl ComputeDevice {
 
     /// Returns queried OpenGL compute capability limits.
     pub fn caps(&self) -> DeviceCaps {
-        return self.caps;
+        self.caps
     }
 
     /// Allocates a GPU buffer and uploads initial elements from `data`.

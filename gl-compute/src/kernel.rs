@@ -87,13 +87,12 @@ impl Kernel {
 
     ///Return uniform location
     pub(crate) fn uniform_location(&self, name: &str) -> Option<UniformLocation> {
-        self.uniforms
+        *self.uniforms
         .borrow_mut()
         .entry(name.to_string())
         .or_insert_with(|| unsafe {
             self.device.gl.get_uniform_location(self.program, name)
         })
-        .clone()
     }
 
     /// Check if name has uniform

@@ -102,7 +102,7 @@ fn create_gl_context() -> std::result::Result<GlContextHolder, Box<dyn std::erro
     let current_context = not_current.make_current(&surface)?;
 
     // SAFETY: OpenGL context is current on this thread and `gl_display` stays alive.
-    let gl = unsafe {
+    let _gl = unsafe {
         glow::Context::from_loader_function(|symbol| {
             let c_str = CString::new(symbol).expect("invalid GL symbol name");
             gl_display.get_proc_address(&c_str).cast()
