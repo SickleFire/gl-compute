@@ -3,7 +3,7 @@ use glutin::config::ConfigTemplateBuilder;
 use glutin::context::{
     ContextApi, ContextAttributesBuilder, PossiblyCurrentContext, Version,
 };
-use glutin::display::GetGlDisplay;
+use glutin::display::{GetGlDisplay, Display};
 use glutin::prelude::*;
 use glutin::surface::{Surface, SurfaceAttributesBuilder, WindowSurface};
 use glutin_winit::DisplayBuilder;
@@ -49,7 +49,14 @@ struct GlContextHolder {
     _window: Window,
     _surface: Surface<WindowSurface>,
     _current_context: PossiblyCurrentContext,
-    gl: glow::Context,
+    gl_display: Display,
+}
+
+impl GlContextHolder {
+    fn get_proc_address(&self, symbol: &str) -> *const std::ffi::c_void {
+        let c_str = CString::new(symbol).expect("invalid GL symbol name");
+        self.gl_display.get_proc_address(&c_str).cast()
+    }
 }
 
 fn create_gl_context() -> std::result::Result<GlContextHolder, Box<dyn std::error::Error>> {
@@ -107,7 +114,7 @@ fn create_gl_context() -> std::result::Result<GlContextHolder, Box<dyn std::erro
         _window: window,
         _surface: surface,
         _current_context: current_context,
-        gl,
+        gl_display,
     })
 }
 
@@ -174,8 +181,12 @@ fn run_grid_2d(device: &ComputeDevice) -> Result<()> {
 }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let holder = create_gl_context()?;
-    let device = ComputeDevice::new(holder.gl)?;
+    let holder = create_gl_context()?; // creates the context and makes it current
+
+    let device = unsafe {
+        ComputeDevice::from_loader_function(|name| holder.get_proc_address(name))
+    }?;
+
     run_grid_2d(&device)?;
     Ok(())
 }

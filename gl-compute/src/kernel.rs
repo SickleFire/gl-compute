@@ -1,9 +1,11 @@
+use std::collections::HashMap;
+
 use crate::ComputeError;
 use crate::buffer::{Buffer, GpuPod};
 use crate::device::ComputeDevice;
 use crate::error::Result;
 use bitflags::bitflags;
-use glow::{COMPUTE_SHADER, HasContext};
+use glow::{COMPUTE_SHADER, HasContext, UniformLocation};
 
 bitflags! {
     /// Flags wrapping `glMemoryBarrier` bitmasks.
@@ -44,9 +46,28 @@ impl From<[f32; 4]> for UniformValue {
 pub struct Kernel {
     pub(crate) device: ComputeDevice,
     pub(crate) program: glow::Program,
+    pub uniforms: HashMap<String, Option<UniformLocation>>,
+    pub local_size: [u32; 3],
 }
 
 impl Kernel {
+    pub fn local_size(&self) -> [u32; 3] {
+        self.local_size
+    }
+
+    ///Return uniform location
+    pub fn uniform_location(&mut self, name: &str) -> Option<&UniformLocation> {
+        if !self.uniforms.contains_key(name) {
+            let location = unsafe { self.device.gl.get_uniform_location(self.program, name) };
+            self.uniforms.insert(name.to_string(), location);
+        }
+        self.uniforms[name].as_ref()
+    }
+
+    /// Check if name has uniform
+    pub fn has_uniform(&mut self, name: &str) -> bool {
+        self.uniform_location(name).is_some()
+    }
     /// Starts configuring buffer bindings, uniforms, and dispatch dimensions.
     pub fn dispatch(&self) -> DispatchBuilder<'_> {
         DispatchBuilder {
@@ -56,6 +77,7 @@ impl Kernel {
         }
     }
 
+    ///Start from glsl source
     pub(crate) fn from_glsl(device: ComputeDevice, glsl_source: &str) -> Result<Kernel>{
         let gl = &device.gl;
         unsafe {
@@ -88,7 +110,15 @@ impl Kernel {
                 return Err(ComputeError::ProgramLink(log));
             }
 
-            Ok(Self { device, program })
+            let mut size = [0i32; 3];
+            gl::GetProgramiv(
+                program.0.get(),
+                gl::COMPUTE_WORK_GROUP_SIZE,
+                size.as_mut_ptr(),
+            );
+            let local_size = size.map(|n| n as u32);
+
+            Ok(Self { device, program, uniforms: HashMap::new(), local_size})
         }
     }
 }

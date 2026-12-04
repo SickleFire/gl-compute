@@ -12,6 +12,7 @@ name = "grid_2d"
 path = "examples/grid_2d.rs"
 
 [dependencies]
+gl = "0.14"
 glow = "0.18"
 bytemuck = { version = "1.21", features = ["derive"] }
 thiserror = "2.0"

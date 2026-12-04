@@ -70,6 +70,20 @@ impl ComputeDevice {
         })
     }
 
+    /// Creates a device from a GL function loader.
+    ///
+    /// # Safety
+    /// The GL context must be current on this thread, and `loader`
+    /// must return valid function pointers for it.
+    pub unsafe fn from_loader_function<F>(mut loader: F) -> Result<Self>
+    where
+        F: FnMut(&str) -> *const std::ffi::c_void,
+    {
+        gl::load_with(|name| loader(name) as *const _);
+        let context = unsafe { glow::Context::from_loader_function(|name| loader(name)) };
+        Self::new(context)
+    }
+
     /// Returns queried OpenGL compute capability limits.
     pub fn caps(&self) -> DeviceCaps {
         return self.caps;
