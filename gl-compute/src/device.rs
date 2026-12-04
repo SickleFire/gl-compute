@@ -5,6 +5,7 @@ use crate::error::Result;
 use crate::kernel::Kernel;
 use std::rc::Rc;
 
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceCaps {
     pub max_work_group_size: [u32; 3],
@@ -21,7 +22,7 @@ pub struct ComputeDevice {
 
 impl ComputeDevice {
     /// Creates a `ComputeDevice` from an active `glow::Context` and queries limits.
-    pub fn new(gl: glow::Context) -> Result<Self> {
+    fn new(gl: glow::Context) -> Result<Self> {
         let ver = gl.version();
         let supported = if ver.is_embedded {
             ver.major > 3 || (ver.major == 3 && ver.minor >= 1)

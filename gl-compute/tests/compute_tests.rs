@@ -1,6 +1,6 @@
 mod common;
 
-use common::create_test_device;
+use common::with_device;
 use gl_compute::{BufferUsage, ComputeDevice, ComputeError};
 
 const SCALE_GLSL: &str = r#"
@@ -113,7 +113,7 @@ fn check_non_multiple_of_256_dispatch(device: &ComputeDevice) -> Result<(), Box<
         .bind_buffer(0, &buf)
         .set_uniform("factor", factor)?
         .set_uniform("len", N as u32)?
-        .run_1d(N as u32, LOCAL_SIZE_X)?;
+        .run_1d(N as u32)?;
 
     device.finish();
     let actual = buf.read_vec()?;
@@ -129,16 +129,50 @@ fn check_non_multiple_of_256_dispatch(device: &ComputeDevice) -> Result<(), Box<
     Ok(())
 }
 
-#[test]
-fn compute_suite() -> Result<(), Box<dyn std::error::Error>> {
-    let ctx = create_test_device()?;
-    check_buffer_write_and_read_roundtrip(&ctx.device)?;
-    check_buffer_out_of_bounds_errors(&ctx.device)?;
-    check_zero_length_buffer_operations(&ctx.device)?;
-    check_non_multiple_of_256_dispatch(&ctx.device)?;
-    check_workgroup_count_exceeded(&ctx.device)?;
-    check_chained_multipass_with_barrier(&ctx.device)?;
+fn check_invalid_shader(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let result = device.create_kernel_from_glsl("not glsl");
+    assert!(matches!(result, Err(ComputeError::ShaderCompile(_))));
     Ok(())
+}
+
+fn check_missing_uniform(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    assert!(kernel.has_uniform("factor"));
+    assert!(!kernel.has_uniform("nope"));
+
+    let result = kernel.dispatch().set_uniform("nope", 1.0f32).map(|_| ());
+    assert!(matches!(result, Err(ComputeError::UniformNotFound { .. })));
+    Ok(())
+}
+
+fn check_uniform_type_mismatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    let result = kernel.dispatch().set_uniform("factor", 1_i32).map(|_| ());
+    assert!(matches!(result, Err(ComputeError::UniformTypeMismatch { .. })));
+    Ok(())
+}
+
+macro_rules! gpu_tests {
+    ($($test:ident => $check:ident),* $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                with_device(|device| $check(device).unwrap());
+            }
+        )*
+    };
+}
+
+gpu_tests! {
+    buffer_write_and_read_roundtrip => check_buffer_write_and_read_roundtrip,
+    buffer_out_of_bounds_errors => check_buffer_out_of_bounds_errors,
+    zero_length_buffer_operations => check_zero_length_buffer_operations,
+    non_multiple_of_256_dispatch => check_non_multiple_of_256_dispatch,
+    workgroup_count_exceeded => check_workgroup_count_exceeded,
+    chained_multipass_with_barrier => check_chained_multipass_with_barrier,
+    invalid_shader => check_invalid_shader,
+    missing_uniform => check_missing_uniform,
+    uniform_type_mismatch => check_uniform_type_mismatch,
 }
 
 
@@ -179,7 +213,7 @@ fn check_workgroup_count_exceeded(device: &ComputeDevice) -> Result<(), Box<dyn 
         .unwrap_err();
 
     match err {
-        ComputeError::WorkGroupSizeExceeded { requested, max } => {
+        ComputeError::WorkGroupCountExceeded { requested, max } => {
             assert_eq!(requested, [over_limit_x, 1, 1]);
             assert_eq!(max, device.caps().max_work_group_count);
         }
@@ -209,7 +243,7 @@ fn check_chained_multipass_with_barrier(device: &ComputeDevice) -> Result<(), Bo
         .set_uniform("factor", factor)?
         .set_uniform("len", N as u32)?
         .barrier(gl_compute::Barrier::SHADER_STORAGE)
-        .run_1d(N as u32, LOCAL_SIZE_X)?;
+        .run_1d(N as u32)?;
 
     // Pass 2: add bias to the updated storage buffer contents
     bias_kernel
@@ -217,7 +251,7 @@ fn check_chained_multipass_with_barrier(device: &ComputeDevice) -> Result<(), Bo
         .bind_buffer(0, &buf)
         .set_uniform("bias", bias)?
         .set_uniform("len", N as u32)?
-        .run_1d(N as u32, LOCAL_SIZE_X)?;
+        .run_1d(N as u32)?;
 
     device.finish();
     let actual = buf.read_vec()?;

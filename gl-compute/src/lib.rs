@@ -1,7 +1,7 @@
-pub mod buffer;
-pub mod device;
-pub mod error;
-pub mod kernel;
+mod buffer;
+mod device;
+mod error;
+mod kernel;
 
 pub use buffer::{Buffer, BufferUsage, GpuPod};
 pub use device::{ComputeDevice, DeviceCaps};

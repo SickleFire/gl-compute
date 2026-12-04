@@ -2,6 +2,7 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, ComputeError>;
 
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum ComputeError {
     #[error("OpenGL compute shaders require GL 4.3+ or GLES 3.1+, found {found}")]
@@ -13,8 +14,8 @@ pub enum ComputeError {
     #[error("compute program link failed:\n{0}")]
     ProgramLink(String),
 
-    #[error("workgroup size {requested:?} exceeds hardware maximum {max:?}")]
-    WorkGroupSizeExceeded {
+    #[error("workgroup count {requested:?} exceeds hardware maximum {max:?}")]
+    WorkGroupCountExceeded {
         requested: [u32; 3],
         max: [u32; 3],
     },
@@ -34,4 +35,10 @@ pub enum ComputeError {
 
     #[error("OpenGL error: {0}")]
     GlError(String),
+
+    #[error("buffer size exceeds i32::MAX bytes")]
+    BufferTooLarge,
+
+    #[error("uniform '{name}' rejected the value (type mismatch?)")]
+    UniformTypeMismatch { name: String },
 }

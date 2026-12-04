@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::cell::RefCell;
 
 use crate::ComputeError;
 use crate::buffer::{Buffer, GpuPod};
@@ -20,6 +21,7 @@ bitflags! {
 }
 
 /// Supported scalar/vector uniform values for `set_uniform`.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 pub enum UniformValue {
     Float(f32),
@@ -42,12 +44,18 @@ impl From<u32> for UniformValue {
 impl From<[f32; 4]> for UniformValue {
     fn from(v: [f32; 4]) -> Self { Self::Vec4(v) }
 }
+impl From<[f32; 2]> for UniformValue {
+    fn from(v: [f32; 2]) -> Self { Self::Vec2(v) }
+}
+impl From<[f32; 3]> for UniformValue {
+    fn from(v: [f32; 3]) -> Self { Self::Vec3(v) }
+}
 
 pub struct Kernel {
     pub(crate) device: ComputeDevice,
     pub(crate) program: glow::Program,
-    pub uniforms: HashMap<String, Option<UniformLocation>>,
-    pub local_size: [u32; 3],
+    uniforms: RefCell<HashMap<String, Option<UniformLocation>>>,
+    local_size: [u32; 3],
 }
 
 impl Kernel {
@@ -56,24 +64,25 @@ impl Kernel {
     }
 
     ///Return uniform location
-    pub fn uniform_location(&mut self, name: &str) -> Option<&UniformLocation> {
-        if !self.uniforms.contains_key(name) {
-            let location = unsafe { self.device.gl.get_uniform_location(self.program, name) };
-            self.uniforms.insert(name.to_string(), location);
-        }
-        self.uniforms[name].as_ref()
+    pub(crate) fn uniform_location(&self, name: &str) -> Option<UniformLocation> {
+        self.uniforms
+        .borrow_mut()
+        .entry(name.to_string())
+        .or_insert_with(|| unsafe {
+            self.device.gl.get_uniform_location(self.program, name)
+        })
+        .clone()
     }
 
     /// Check if name has uniform
-    pub fn has_uniform(&mut self, name: &str) -> bool {
+    pub fn has_uniform(&self, name: &str) -> bool {
         self.uniform_location(name).is_some()
     }
     /// Starts configuring buffer bindings, uniforms, and dispatch dimensions.
     pub fn dispatch(&self) -> DispatchBuilder<'_> {
         DispatchBuilder {
             kernel: self,
-            barrier: Barrier::SHADER_STORAGE,
-            program_active: false,
+            barrier: Barrier::SHADER_STORAGE | Barrier::BUFFER_UPDATE,
         }
     }
 
@@ -118,7 +127,7 @@ impl Kernel {
             );
             let local_size = size.map(|n| n as u32);
 
-            Ok(Self { device, program, uniforms: HashMap::new(), local_size})
+            Ok(Self { device, program, uniforms: RefCell::new(HashMap::new()), local_size})
         }
     }
 }
@@ -134,56 +143,54 @@ impl Drop for Kernel {
 pub struct DispatchBuilder<'a> {
     pub(crate) kernel: &'a Kernel,
     pub(crate) barrier: Barrier,
-    program_active: bool,
 }
 
 impl<'a> DispatchBuilder<'a> {
-    fn ensure_program_active(&mut self) {
-        if !self.program_active {
-            // SAFETY: `self.kernel.program` is a linked compute program on `self.kernel.device.gl`.
-            unsafe {
-                self.kernel.device.gl.use_program(Some(self.kernel.program));
-            }
-            self.program_active = true;
-        }
-    }
-
-    fn finish_program_binding(&mut self) {
-        if self.program_active {
-            // SAFETY: Restores default program binding after configuring or dispatching.
-            unsafe {
-                self.kernel.device.gl.use_program(None);
-            }
-            self.program_active = false;
+    /// The current program is global GL state, so bind it before every use.
+    fn use_kernel_program(&self) {
+        // SAFETY: `program` is a linked compute program on this context.
+        unsafe {
+            self.kernel.device.gl.use_program(Some(self.kernel.program));
         }
     }
 
     /// Binds a typed storage buffer to `binding` (`layout(binding = N)` in GLSL).
+    ///
+    /// Buffer bindings are global GL state: finish one dispatch chain
+    /// before starting another.
     pub fn bind_buffer<T: GpuPod>(&mut self, binding: u32, buffer: &Buffer<T>) -> &mut Self {
-        let gl = &self.kernel.device.gl;
-        // SAFETY: `buffer.id` is a valid shader storage buffer object on the same GL context.
+        assert!(
+            std::rc::Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl),
+            "buffer and kernel belong to different devices"
+        );
+        // SAFETY: `buffer.id` is a live buffer on the same context.
         unsafe {
-            gl.bind_buffer_base(glow::SHADER_STORAGE_BUFFER, binding, Some(buffer.id));
+            self.kernel.device.gl.bind_buffer_base(
+                glow::SHADER_STORAGE_BUFFER,
+                binding,
+                Some(buffer.id),
+            );
         }
         self
     }
 
-    /// Sets a named GLSL uniform value on the active compute program.
+    /// Sets a named GLSL uniform value on this kernel's program.
     pub fn set_uniform<U: Into<UniformValue>>(&mut self, name: &str, value: U) -> Result<&mut Self> {
-        self.ensure_program_active();
+        let Some(loc) = self.kernel.uniform_location(name) else {
+            return Err(ComputeError::UniformNotFound {
+                name: name.to_string(),
+            });
+        };
+
+        self.use_kernel_program();
         let gl = &self.kernel.device.gl;
-        let val = value.into();
 
-        // SAFETY: Program is active and uniform location is checked before issuing uniform calls.
+        // SAFETY: the program is current and `loc` belongs to it.
         unsafe {
-            let loc = gl.get_uniform_location(self.kernel.program, name);
-            let Some(loc) = loc else {
-                return Err(ComputeError::UniformNotFound {
-                    name: name.to_string(),
-                });
-            };
+            // Discard stale errors so they aren't blamed on this call.
+            while gl.get_error() != glow::NO_ERROR {}
 
-            match val {
+            match value.into() {
                 UniformValue::Float(v) => gl.uniform_1_f32(Some(&loc), v),
                 UniformValue::Int(v) => gl.uniform_1_i32(Some(&loc), v),
                 UniformValue::Uint(v) => gl.uniform_1_u32(Some(&loc), v),
@@ -191,12 +198,19 @@ impl<'a> DispatchBuilder<'a> {
                 UniformValue::Vec3(v) => gl.uniform_3_f32_slice(Some(&loc), &v),
                 UniformValue::Vec4(v) => gl.uniform_4_f32_slice(Some(&loc), &v),
             }
+
+            if gl.get_error() != glow::NO_ERROR {
+                return Err(ComputeError::UniformTypeMismatch {
+                    name: name.to_string(),
+                });
+            }
         }
 
         Ok(self)
     }
 
-    /// Overrides the memory barrier issued after `glDispatchCompute` (default: `Barrier::SHADER_STORAGE`).
+    /// Overrides the memory barrier issued after `glDispatchCompute`
+    /// (default: `SHADER_STORAGE | BUFFER_UPDATE`).
     pub fn barrier(&mut self, barrier: Barrier) -> &mut Self {
         self.barrier = barrier;
         self
@@ -204,18 +218,18 @@ impl<'a> DispatchBuilder<'a> {
 
     /// Dispatches `(groups_x, groups_y, groups_z)` workgroups.
     pub fn run_groups(&mut self, groups_x: u32, groups_y: u32, groups_z: u32) -> Result<()> {
-        let max_groups = self.kernel.device.caps().max_work_group_count;
-        if groups_x > max_groups[0] || groups_y > max_groups[1] || groups_z > max_groups[2] {
-            self.finish_program_binding();
-            return Err(ComputeError::WorkGroupSizeExceeded {
+        let max = self.kernel.device.caps().max_work_group_count;
+        if groups_x > max[0] || groups_y > max[1] || groups_z > max[2] {
+            return Err(ComputeError::WorkGroupCountExceeded {
                 requested: [groups_x, groups_y, groups_z],
-                max: max_groups,
+                max,
             });
         }
 
-        self.ensure_program_active();
+        self.use_kernel_program();
         let gl = &self.kernel.device.gl;
 
+        // SAFETY: the compute program is current.
         unsafe {
             gl.dispatch_compute(groups_x, groups_y, groups_z);
             if !self.barrier.is_empty() {
@@ -223,21 +237,13 @@ impl<'a> DispatchBuilder<'a> {
             }
             gl.use_program(None);
         }
-        self.program_active = false;
 
         Ok(())
     }
 
-    /// Convenience helper for 1D workloads: dispatches `ceil(total_invocations / local_size_x)` groups.
-    pub fn run_1d(&mut self, total_invocations: u32, local_size_x: u32) -> Result<()> {
-        if local_size_x == 0 {
-            self.finish_program_binding();
-            return Err(ComputeError::GlError(
-                "local_size_x must be greater than zero".to_string(),
-            ));
-        }
-
-        let groups_x = total_invocations.div_ceil(local_size_x);
+    /// Dispatches enough groups to cover `total_invocations` in 1D.
+    pub fn run_1d(&mut self, total_invocations: u32) -> Result<()> {
+        let groups_x = total_invocations.div_ceil(self.kernel.local_size[0]);
         self.run_groups(groups_x, 1, 1)
     }
 }

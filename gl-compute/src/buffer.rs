@@ -64,7 +64,7 @@ impl<T: GpuPod> Buffer<T> {
             return Ok(());
         }
 
-        let byte_offset = (offset.saturating_mul(std::mem::size_of::<T>())) as i32;
+        let byte_offset = gl_size::<T>(offset)?;
         let bytes: &[u8] = bytemuck::cast_slice(data);
         let gl = &self.device.gl;
         unsafe {
@@ -110,13 +110,14 @@ impl<T: GpuPod> Buffer<T> {
         Ok(())
     }
 
-    pub fn from_slice(
+    pub(crate) fn from_slice(
         device: ComputeDevice, 
         data: &[T], 
         usage: BufferUsage
     ) -> Result<Buffer<T>> {
+        let size = gl_size::<T>(data.len())?;
         let bytes: &[u8] = bytemuck::cast_slice(data);
-        let id = Self::alloc_buffer(&device, bytes.len(), Some(bytes), usage.to_gl_usage())?;
+        let id = Self::alloc_buffer(&device, size, Some(bytes), usage.to_gl_usage())?;
         Ok(Self {
             device,
             id,
@@ -131,8 +132,8 @@ impl<T: GpuPod> Buffer<T> {
         len: usize,
         usage: BufferUsage,
     ) -> Result<Self> {
-        let byte_len = len.saturating_mul(std::mem::size_of::<T>());
-        let id = Self::alloc_buffer(&device, byte_len, None, usage.to_gl_usage())?;
+        let size = gl_size::<T>(len)?;
+        let id = Self::alloc_buffer(&device, size, None, usage.to_gl_usage())?;
 
         Ok(Self {
             device,
@@ -145,7 +146,7 @@ impl<T: GpuPod> Buffer<T> {
 
     fn alloc_buffer(
         device: &ComputeDevice,
-        byte_len: usize,
+        size: i32,
         init_bytes: Option<&[u8]>,
         gl_usage: u32,
     ) -> Result<glow::Buffer> {
@@ -158,7 +159,7 @@ impl<T: GpuPod> Buffer<T> {
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(id));
             match init_bytes {
                 Some(bytes) => gl.buffer_data_u8_slice(glow::SHADER_STORAGE_BUFFER, bytes, gl_usage),
-                None => gl.buffer_data_size(glow::SHADER_STORAGE_BUFFER, byte_len as i32, gl_usage),
+                None => gl.buffer_data_size(glow::SHADER_STORAGE_BUFFER, size, gl_usage),
             }
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, None);
 
@@ -173,4 +174,10 @@ impl<T: GpuPod> Drop for Buffer<T> {
             self.device.gl.delete_buffer(self.id);
         }
     }
+}
+
+fn gl_size<T>(len: usize) -> Result<i32> {
+    len.checked_mul(std::mem::size_of::<T>())
+        .and_then(|n| i32::try_from(n).ok())
+        .ok_or(ComputeError::BufferTooLarge)
 }
