@@ -1,7 +1,7 @@
 mod common;
 
 use common::with_device;
-use gl_compute::{BufferUsage, ComputeDevice, ComputeError};
+use gl_compute::{BufferUsage, ComputeDevice, ComputeError, PingPong};
 
 const SCALE_GLSL: &str = r#"
 #version 430 core
@@ -47,6 +47,46 @@ void main() {
     put(flag ? 1.0 : 0.0);
     vec4 p = m * vec4(1.0, 2.0, 3.0, 1.0);
     for (int i = 0; i < 4; i++) put(p[i]);
+}
+"#;
+
+const PING_PONG_GLSL: &str = r#"
+#version 430 core
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer In  { float data[]; } src;
+layout(std430, binding = 1) writeonly buffer Out { float data[]; } dst;
+
+uniform uint len;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= len) {
+        return;
+    }
+    dst.data[idx] = src.data[idx] + 1.0;
+}
+"#;
+
+const ADD_BIAS_GLSL: &str = r#"
+#version 430 core
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) buffer DataBuf {
+    float data[];
+} buf;
+
+uniform float bias;
+uniform uint len;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= len) {
+        return;
+    }
+    buf.data[idx] = buf.data[idx] + bias;
 }
 "#;
 
@@ -271,56 +311,6 @@ fn check_invalid_binding(device: &ComputeDevice) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-macro_rules! gpu_tests {
-    ($($test:ident => $check:ident),* $(,)?) => {
-        $(
-            #[test]
-            fn $test() {
-                with_device(|device| $check(device).unwrap());
-            }
-        )*
-    };
-}
-
-gpu_tests! {
-    buffer_write_and_read_roundtrip => check_buffer_write_and_read_roundtrip,
-    buffer_out_of_bounds_errors => check_buffer_out_of_bounds_errors,
-    zero_length_buffer_operations => check_zero_length_buffer_operations,
-    non_multiple_of_256_dispatch => check_non_multiple_of_256_dispatch,
-    workgroup_count_exceeded => check_workgroup_count_exceeded,
-    chained_multipass_with_barrier => check_chained_multipass_with_barrier,
-    invalid_shader => check_invalid_shader,
-    missing_uniform => check_missing_uniform,
-    uniform_type_mismatch => check_uniform_type_mismatch,
-    read_range => check_read_range,
-    uniform_variants => check_uniform_variants,
-    set_uniform_if_present => check_set_uniform_if_present,
-    no_barrier => check_no_barrier,
-    invalid_binding => check_invalid_binding,
-}
-
-
-const ADD_BIAS_GLSL: &str = r#"
-#version 430 core
-
-layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
-
-layout(std430, binding = 0) buffer DataBuf {
-    float data[];
-} buf;
-
-uniform float bias;
-uniform uint len;
-
-void main() {
-    uint idx = gl_GlobalInvocationID.x;
-    if (idx >= len) {
-        return;
-    }
-    buf.data[idx] = buf.data[idx] + bias;
-}
-"#;
-
 fn check_workgroup_count_exceeded(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     let buf = device.buffer_from_slice(&[1.0_f32; 256], BufferUsage::ReadWrite)?;
     let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
@@ -389,5 +379,124 @@ fn check_chained_multipass_with_barrier(device: &ComputeDevice) -> Result<(), Bo
     }
 
     Ok(())
+}
+
+
+
+fn run_ping_pong_steps(
+    device: &ComputeDevice,
+    n: usize,
+    steps: usize,
+) -> Result<Vec<f32>, Box<dyn std::error::Error>> {
+    let initial: Vec<f32> = (0..n).map(|i| i as f32).collect();
+    let a = device.buffer_from_slice(&initial, BufferUsage::ReadWrite)?;
+    // Back buffer starts with the same data, in case a kernel only updates some elements.
+    let b = device.buffer_from_slice(&initial, BufferUsage::ReadWrite)?;
+    let mut pp = PingPong::new(a, b)?;
+    let kernel = device.create_kernel_from_glsl(PING_PONG_GLSL)?;
+
+    for _ in 0..steps {
+        kernel
+            .dispatch()
+            .bind_buffer(0, pp.front())
+            .bind_buffer(1, pp.back())
+            .set_uniform("len", n as u32)?
+            .run_1d(n as u32)?;
+        pp.swap();
+    }
+
+    Ok(pp.front().read_vec()?)
+}
+
+fn check_ping_pong_odd_and_even_steps(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    const N: usize = 777; // not a multiple of 256, exercises the bounds check
+    for steps in [0, 1, 2, 3, 4, 7] {
+        let actual = run_ping_pong_steps(device, N, steps)?;
+        for (i, a) in actual.iter().enumerate() {
+            let expected = i as f32 + steps as f32;
+            assert!(
+                (a - expected).abs() < 1e-5,
+                "steps={steps}, index {i}: actual={a}, expected={expected}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn check_ping_pong_swap_exposes_other_buffer(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let a = device.buffer_from_slice(&[1.0_f32, 1.0], BufferUsage::ReadWrite)?;
+    let b = device.buffer_from_slice(&[2.0_f32, 2.0], BufferUsage::ReadWrite)?;
+    let mut pp = PingPong::new(a, b)?;
+
+    assert_eq!(pp.front().read_vec()?, [1.0, 1.0]);
+    assert_eq!(pp.back().read_vec()?, [2.0, 2.0]);
+
+    pp.swap();
+    assert_eq!(pp.front().read_vec()?, [2.0, 2.0]);
+    assert_eq!(pp.back().read_vec()?, [1.0, 1.0]);
+
+    pp.swap();
+    assert_eq!(pp.front().read_vec()?, [1.0, 1.0]);
+    Ok(())
+}
+
+fn check_ping_pong_length_mismatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let a = device.buffer_from_slice(&[0.0_f32; 4], BufferUsage::ReadWrite)?;
+    let b = device.buffer_from_slice(&[0.0_f32; 5], BufferUsage::ReadWrite)?;
+    assert!(matches!(
+        PingPong::new(a, b),
+        Err(ComputeError::BufferLengthMismatch { front: 4, back: 5 })
+    ));
+    Ok(())
+}
+
+fn check_ping_pong_rejects_read_only(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let a = device.buffer_from_slice(&[0.0_f32; 4], BufferUsage::ReadOnly)?;
+    let b = device.buffer_from_slice(&[0.0_f32; 4], BufferUsage::ReadWrite)?;
+    assert!(matches!(
+        PingPong::new(a, b),
+        Err(ComputeError::BufferInvalidUsage { .. })
+    ));
+
+    // The second buffer is checked too.
+    let a = device.buffer_from_slice(&[0.0_f32; 4], BufferUsage::ReadWrite)?;
+    let b = device.buffer_from_slice(&[0.0_f32; 4], BufferUsage::ReadOnly)?;
+    assert!(matches!(
+        PingPong::new(a, b),
+        Err(ComputeError::BufferInvalidUsage { .. })
+    ));
+    Ok(())
+}
+
+macro_rules! gpu_tests {
+    ($($test:ident => $check:ident),* $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                with_device(|device| $check(device).unwrap());
+            }
+        )*
+    };
+}
+
+gpu_tests! {
+    buffer_write_and_read_roundtrip => check_buffer_write_and_read_roundtrip,
+    buffer_out_of_bounds_errors => check_buffer_out_of_bounds_errors,
+    zero_length_buffer_operations => check_zero_length_buffer_operations,
+    non_multiple_of_256_dispatch => check_non_multiple_of_256_dispatch,
+    workgroup_count_exceeded => check_workgroup_count_exceeded,
+    chained_multipass_with_barrier => check_chained_multipass_with_barrier,
+    invalid_shader => check_invalid_shader,
+    missing_uniform => check_missing_uniform,
+    uniform_type_mismatch => check_uniform_type_mismatch,
+    read_range => check_read_range,
+    uniform_variants => check_uniform_variants,
+    set_uniform_if_present => check_set_uniform_if_present,
+    no_barrier => check_no_barrier,
+    invalid_binding => check_invalid_binding,
+    ping_pong_odd_and_even_steps => check_ping_pong_odd_and_even_steps,
+    ping_pong_swap_exposes_other_buffer => check_ping_pong_swap_exposes_other_buffer,
+    ping_pong_length_mismatch => check_ping_pong_length_mismatch,
+    ping_pong_rejects_read_only => check_ping_pong_rejects_read_only,
 }
 

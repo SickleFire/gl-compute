@@ -47,4 +47,13 @@ pub enum ComputeError {
 
     #[error("binding {binding} is out of range (limit {max})")]
     InvalidBinding { binding: u32, max: u32 },
+
+    #[error("buffer is not the same length (front: {front}, back: {back})")]
+    BufferLengthMismatch {front: usize, back: usize},
+
+    #[error("buffer usage invalid (must be {usage})")]
+    BufferInvalidUsage {usage: String},
+
+    #[error("devices don't match")]
+    DeviceMismatch,
 }
