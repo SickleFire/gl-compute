@@ -30,6 +30,28 @@ pub enum UniformValue {
     Vec2([f32; 2]),
     Vec3([f32; 3]),
     Vec4([f32; 4]),
+    IVec2([i32; 2]),
+    IVec3([i32; 3]),
+    IVec4([i32; 4]),
+    UVec2([u32; 2]),
+    UVec3([u32; 3]),
+    UVec4([u32; 4]),
+    Bool(bool),
+    Mat4([f32; 16]), // column-major
+}
+
+macro_rules! uniform_from {
+    ($($ty:ty => $variant:ident),* $(,)?) => {
+        $(impl From<$ty> for UniformValue {
+            fn from(v: $ty) -> Self { Self::$variant(v) }
+        })*
+    };
+}
+
+uniform_from! {
+    [i32; 2] => IVec2, [i32; 3] => IVec3, [i32; 4] => IVec4,
+    [u32; 2] => UVec2, [u32; 3] => UVec3, [u32; 4] => UVec4,
+    bool => Bool, [f32; 16] => Mat4,
 }
 
 impl From<f32> for UniformValue {
@@ -197,6 +219,14 @@ impl<'a> DispatchBuilder<'a> {
                 UniformValue::Vec2(v) => gl.uniform_2_f32_slice(Some(&loc), &v),
                 UniformValue::Vec3(v) => gl.uniform_3_f32_slice(Some(&loc), &v),
                 UniformValue::Vec4(v) => gl.uniform_4_f32_slice(Some(&loc), &v),
+                UniformValue::IVec2(v) => gl.uniform_2_i32_slice(Some(&loc), &v),
+                UniformValue::IVec3(v) => gl.uniform_3_i32_slice(Some(&loc), &v),
+                UniformValue::IVec4(v) => gl.uniform_4_i32_slice(Some(&loc), &v),
+                UniformValue::UVec2(v) => gl.uniform_2_u32_slice(Some(&loc), &v),
+                UniformValue::UVec3(v) => gl.uniform_3_u32_slice(Some(&loc), &v),
+                UniformValue::UVec4(v) => gl.uniform_4_u32_slice(Some(&loc), &v),
+                UniformValue::Bool(v) => gl.uniform_1_i32(Some(&loc), i32::from(v)),
+                UniformValue::Mat4(v) => gl.uniform_matrix_4_f32_slice(Some(&loc), false, &v),
             }
 
             if gl.get_error() != glow::NO_ERROR {
@@ -207,6 +237,27 @@ impl<'a> DispatchBuilder<'a> {
         }
 
         Ok(self)
+    }
+
+    /// Like `set_uniform`, but does nothing if the uniform is inactive.
+    /// Note that this also ignores misspelled names.
+    pub fn set_uniform_if_present<U: Into<UniformValue>>(
+        &mut self,
+        name: &str,
+        value: U,
+    ) -> Result<&mut Self> {
+        if self.kernel.has_uniform(name) {
+            self.set_uniform(name, value)
+        } else {
+            Ok(self)
+        }
+    }
+
+    /// Skips the barrier after dispatch. You must issue one yourself
+    /// before anything depends on this dispatch's writes.
+    pub fn no_barrier(&mut self) -> &mut Self {
+        self.barrier = Barrier::empty();
+        self
     }
 
     /// Overrides the memory barrier issued after `glDispatchCompute`
@@ -245,5 +296,18 @@ impl<'a> DispatchBuilder<'a> {
     pub fn run_1d(&mut self, total_invocations: u32) -> Result<()> {
         let groups_x = total_invocations.div_ceil(self.kernel.local_size[0]);
         self.run_groups(groups_x, 1, 1)
+    }
+
+    /// Dispatches enough groups to cover a `width` x `height` grid.
+    pub fn run_2d(&mut self, width: u32, height: u32) -> Result<()> {
+        let [x, y, _] = self.kernel.local_size;
+        self.run_groups(width.div_ceil(x), height.div_ceil(y), 1)
+    }
+
+
+    /// Dispatches enough groups to cover a `width` x `height` x `depth` volume.
+    pub fn run_3d(&mut self, width: u32, height: u32, depth: u32) -> Result<()> {
+        let [x, y, z] = self.kernel.local_size;
+        self.run_groups(width.div_ceil(x), height.div_ceil(y), depth.div_ceil(z))
     }
 }

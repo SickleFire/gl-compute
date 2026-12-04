@@ -24,6 +24,32 @@ void main() {
 }
 "#;
 
+const UNIFORMS_GLSL: &str = r#"
+#version 430 core
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Out { float data[]; };
+
+uniform ivec2 i2; uniform ivec3 i3; uniform ivec4 i4;
+uniform uvec2 u2; uniform uvec3 u3; uniform uvec4 u4;
+uniform bool flag;
+uniform mat4 m;
+
+int n = 0;
+void put(float v) { data[n++] = v; }
+
+void main() {
+    for (int i = 0; i < 2; i++) put(float(i2[i]));
+    for (int i = 0; i < 3; i++) put(float(i3[i]));
+    for (int i = 0; i < 4; i++) put(float(i4[i]));
+    for (int i = 0; i < 2; i++) put(float(u2[i]));
+    for (int i = 0; i < 3; i++) put(float(u3[i]));
+    for (int i = 0; i < 4; i++) put(float(u4[i]));
+    put(flag ? 1.0 : 0.0);
+    vec4 p = m * vec4(1.0, 2.0, 3.0, 1.0);
+    for (int i = 0; i < 4; i++) put(p[i]);
+}
+"#;
+
 fn check_buffer_write_and_read_roundtrip(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     let initial: Vec<f32> = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
     let mut buf = device.buffer_from_slice(&initial, BufferUsage::ReadWrite)?;
@@ -152,6 +178,89 @@ fn check_uniform_type_mismatch(device: &ComputeDevice) -> Result<(), Box<dyn std
     Ok(())
 }
 
+fn check_read_range(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[1_u32, 2, 3, 4], BufferUsage::ReadWrite)?;
+    assert_eq!(buf.read_range(1, 2)?, [2, 3]);
+    assert!(buf.read_range(4, 0)?.is_empty());
+    assert!(buf.read_range(3, 2).is_err());
+    Ok(())
+}
+
+fn check_uniform_variants(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[0.0_f32; 23], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(UNIFORMS_GLSL)?;
+
+    // Column-major: the translation is in elements 12..15.
+    let translate: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        10.0, 20.0, 30.0, 1.0,
+    ];
+
+    kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform("i2", [-1_i32, -2])?
+        .set_uniform("i3", [-3_i32, -4, -5])?
+        .set_uniform("i4", [-6_i32, -7, -8, -9])?
+        .set_uniform("u2", [1_u32, 2])?
+        .set_uniform("u3", [3_u32, 4, 5])?
+        .set_uniform("u4", [6_u32, 7, 8, 9])?
+        .set_uniform("flag", true)?
+        .set_uniform("m", translate)?
+        .run_1d(1)?;
+
+    assert_eq!(
+        buf.read_vec()?,
+        [
+            -1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, -8.0, -9.0,
+            1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0,
+            1.0,
+            11.0, 22.0, 33.0, 1.0,
+        ]
+    );
+    Ok(())
+}
+
+fn check_set_uniform_if_present(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[2.0_f32], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+
+    kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform_if_present("nope", 1.0_f32)? // ignored
+        .set_uniform_if_present("factor", 3.0_f32)? // applied
+        .set_uniform("len", 1_u32)?
+        .run_1d(1)?;
+
+    assert_eq!(buf.read_vec()?, [6.0]);
+    Ok(())
+}
+
+fn check_no_barrier(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let a = device.buffer_from_slice(&[1.0_f32], BufferUsage::ReadWrite)?;
+    let b = device.buffer_from_slice(&[2.0_f32], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+
+    // Independent passes: neither touches the other's buffer.
+    for buf in [&a, &b] {
+        kernel
+            .dispatch()
+            .bind_buffer(0, buf)
+            .set_uniform("factor", 10.0_f32)?
+            .set_uniform("len", 1_u32)?
+            .no_barrier()
+            .run_1d(1)?;
+    }
+    device.memory_barrier(gl_compute::Barrier::BUFFER_UPDATE);
+
+    assert_eq!(a.read_vec()?, [10.0]);
+    assert_eq!(b.read_vec()?, [20.0]);
+    Ok(())
+}
+
 macro_rules! gpu_tests {
     ($($test:ident => $check:ident),* $(,)?) => {
         $(
@@ -173,6 +282,10 @@ gpu_tests! {
     invalid_shader => check_invalid_shader,
     missing_uniform => check_missing_uniform,
     uniform_type_mismatch => check_uniform_type_mismatch,
+    read_range => check_read_range,
+    uniform_variants => check_uniform_variants,
+    set_uniform_if_present => check_set_uniform_if_present,
+    no_barrier => check_no_barrier,
 }
 
 

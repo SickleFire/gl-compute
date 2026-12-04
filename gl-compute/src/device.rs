@@ -3,6 +3,7 @@ use glow::HasContext;
 use crate::buffer::{Buffer, BufferUsage, GpuPod};
 use crate::error::Result;
 use crate::kernel::Kernel;
+use crate::Barrier;
 use std::rc::Rc;
 
 #[non_exhaustive]
@@ -107,6 +108,12 @@ impl ComputeDevice {
     /// Compiles and links a GLSL compute shader source string.
     pub fn create_kernel_from_glsl(&self, glsl_source: &str) -> Result<Kernel>{
         Kernel::from_glsl(self.clone(), glsl_source)
+    }
+
+    /// Issues a memory barrier for earlier dispatches.
+    pub fn memory_barrier(&self, barrier: Barrier) {
+        // SAFETY: the device's context is current.
+        unsafe { self.gl.memory_barrier(barrier.bits()) }
     }
 
     /// Blocks until all previously issued OpenGL commands complete.

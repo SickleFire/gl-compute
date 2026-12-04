@@ -166,6 +166,31 @@ impl<T: GpuPod> Buffer<T> {
             Ok(id)
         }
     }
+
+    /// Reads `len` elements starting at element `offset`.
+    pub fn read_range(&self, offset: usize, len: usize) -> Result<Vec<T>> {
+        if offset.checked_add(len).map_or(true, |end| end > self.len) {
+            return Err(ComputeError::OutOfBounds { offset, len, capacity: self.len });
+        }
+
+        let mut out = vec![T::zeroed(); len];
+        if len == 0 {
+            return Ok(out);
+        }
+
+        let byte_offset = gl_size::<T>(offset)?;
+        let out_bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut out);
+        let gl = &self.device.gl;
+
+        // SAFETY: the range was checked to lie within this live buffer.
+        unsafe {
+            gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(self.id));
+            gl.get_buffer_sub_data(glow::SHADER_STORAGE_BUFFER, byte_offset, out_bytes);
+            gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, None);
+        }
+
+        Ok(out)
+    }
 }
 
 impl<T: GpuPod> Drop for Buffer<T> {

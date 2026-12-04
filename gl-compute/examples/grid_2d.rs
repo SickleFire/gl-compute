@@ -151,7 +151,7 @@ fn run_grid_2d(device: &ComputeDevice) -> Result<()> {
         .set_uniform("width", WIDTH)?
         .set_uniform("height", HEIGHT)?
         .set_uniform("scale", scale)?
-        .run_groups(groups_x, groups_y, 1)?;
+        .run_2d(WIDTH, HEIGHT)?;
 
     device.finish();
     let actual = dst_buf.read_vec()?;
