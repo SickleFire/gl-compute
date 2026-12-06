@@ -12,8 +12,11 @@ pub trait GpuPod: Pod + Zeroable + Copy + 'static {}
 
 impl<T: Pod + Zeroable + Copy + 'static> GpuPod for T {}
 
-///Note: Shader Access is controlled by GLSL not this enum
-
+/// Hints to the driver on buffer usage patterns (`DYNAMIC_DRAW` vs `DYNAMIC_COPY`).
+///
+/// **Note:** This enum does **not** govern CPU mapping permissions, nor does it restrict
+/// GPU shader read/write access (`readonly` or `writeonly` qualifiers in GLSL compute shaders
+/// are entirely controlled by the GLSL shader source code, not `BufferUsage`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferUsage {
     /// Read-only storage buffer (`GL_DYNAMIC_DRAW` / `GL_STATIC_DRAW`).
@@ -83,6 +86,18 @@ impl<T: GpuPod> Buffer<T> {
     }
 
     /// Reads all elements back into a newly allocated `Vec<T>`.
+    ///
+    /// # Synchronization & Performance Note
+    ///
+    /// Calling `read_vec()` (or [`read_into()`](Self::read_into), [`map_read()`](Buffer::map_read))
+    /// inherently **blocks the CPU** until all preceding GPU commands modifying that buffer have completed.
+    ///
+    /// - **Automatic Synchronization:** Read operations and map guards automatically synchronize
+    ///   with the specific GPU operations targeting that buffer.
+    /// - **Pipeline Stalling:** Frequent readbacks or mapping active compute buffers force CPU-GPU
+    ///   serialization, stalling the GPU pipeline. Keep intermediate data on the GPU across multiple
+    ///   passes (e.g. using `PingPong` or chained dispatches) and only read back at the end of a
+    ///   frame or simulation.
     pub fn read_vec(&self) -> Result<Vec<T>> {
         let mut out = vec![T::zeroed(); self.len];
         self.read_into(&mut out)?;
@@ -90,6 +105,12 @@ impl<T: GpuPod> Buffer<T> {
     }
 
     /// Reads all elements into an existing mutable slice of matching length.
+    ///
+    /// # Synchronization & Performance Note
+    ///
+    /// Like [`read_vec()`], calling `read_into()` blocks the CPU until preceding GPU operations
+    /// on this buffer finish. Frequent readbacks cause CPU-GPU synchronization bottlenecks and stall
+    /// the GPU pipeline. Prefer keeping intermediate data on the GPU across passes.
     pub fn read_into(&self, out: &mut [T]) -> Result<()> {
         if out.len() != self.len {
             return Err(ComputeError::OutOfBounds {

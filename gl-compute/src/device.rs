@@ -186,6 +186,16 @@ impl ComputeDevice {
     }
 
     /// Blocks until all previously issued OpenGL commands complete.
+    ///
+    /// # When `device.finish()` is necessary vs. automatic
+    ///
+    /// - **Automatic Synchronization:** Read operations (`read_vec()`, `read_into()`) and map guards
+    ///   (`map_read()`) automatically synchronize with the specific GPU operations targeting that buffer.
+    ///   Explicitly calling `device.finish()` is not required for correctness when simply reading back results.
+    /// - **Why `device.finish()` is used in examples:** Calling `device.finish()` explicitly flushes
+    ///   and drains the entire GPU command pipeline. This is useful for separating compute pipeline
+    ///   timing/profiling from transfer overhead and ensuring all dispatches across multi-pass pipelines
+    ///   are fully settled before CPU inspection.
     pub fn finish(&self) {
         unsafe {
             self.gl.finish();
