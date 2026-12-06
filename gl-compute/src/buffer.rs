@@ -12,6 +12,8 @@ pub trait GpuPod: Pod + Zeroable + Copy + 'static {}
 
 impl<T: Pod + Zeroable + Copy + 'static> GpuPod for T {}
 
+///Note: Shader Access is controlled by GLSL not this enum
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferUsage {
     /// Read-only storage buffer (`GL_DYNAMIC_DRAW` / `GL_STATIC_DRAW`).

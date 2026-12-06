@@ -229,6 +229,40 @@ impl<'a> DispatchBuilder<'a> {
         self
     }
 
+    /// Binds a typed storage buffer to `binding` (`layout(binding = N)` in GLSL) fallibly.
+    ///
+    /// Unlike [`DispatchBuilder::bind_buffer`], which panics if the buffer and kernel
+    /// belong to different devices, `try_bind_buffer` returns a [`ComputeError::DeviceMismatch`]
+    /// error instead.
+    ///
+    /// If the `binding` index exceeds the device's maximum supported shader storage
+    /// buffer bindings (`max_shader_storage_buffer_bindings`), it records the invalid
+    /// binding and returns `Ok(self)`, mirroring the behavior of [`bind_buffer`].
+    ///
+    /// Buffer bindings are global GL state: finish one dispatch chain
+    /// before starting another.
+    pub fn try_bind_buffer<T: GpuPod>(&mut self, binding: u32, buffer: &Buffer<T>) -> Result<&mut Self> {
+
+        if !std::rc::Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl){
+            return Err(ComputeError::DeviceMismatch);
+        };
+
+        if binding >= self.kernel.device.caps.max_shader_storage_buffer_bindings {
+            self.invalid_binding = Some(binding);
+            return Ok(self);
+        }
+
+        // SAFETY: `buffer.id` is a live buffer on the same context.
+        unsafe {
+            self.kernel.device.gl.bind_buffer_base(
+                glow::SHADER_STORAGE_BUFFER,
+                binding,
+                Some(buffer.id),
+            );
+        }
+        Ok(self)
+    }
+
     /// Sets a named GLSL uniform value on this kernel's program.
     pub fn set_uniform<U: Into<UniformValue>>(
         &mut self,
