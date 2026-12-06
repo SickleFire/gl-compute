@@ -9,5 +9,5 @@ pub use mapped::{MappedRead, MappedReadWrite, MappedWrite};
 pub use buffer::{Buffer, BufferUsage, GpuPod};
 pub use device::{ComputeDevice, DeviceCaps};
 pub use error::{ComputeError, Result};
-pub use kernel::{Barrier, DispatchBuilder, Kernel, UniformValue};
+pub use kernel::{Barrier, DispatchBuilder, Kernel, UniformValue, Uniform};
 pub use ping_pong::PingPong;

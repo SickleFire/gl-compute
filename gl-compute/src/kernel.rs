@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::marker::PhantomData;
+use std::rc::Rc;
 
 use crate::buffer::{Buffer, GpuPod};
 use crate::device::ComputeDevice;
@@ -85,10 +87,100 @@ impl From<[f32; 3]> for UniformValue {
     }
 }
 
+/// A strongly-typed, pre-cached uniform location handle, tied to the kernel that created it.
+pub struct Uniform<T> {
+    pub(crate) location: UniformLocation,
+    pub(crate) program: glow::Program,
+    pub(crate) name: Rc<str>,
+    // fn() -> T: no Send/Sync/drop-check implications from T
+    _marker: PhantomData<fn() -> T>,
+}
+
+// Manual impls: derive would add a `T: Clone` / `T: Debug` bound.
+impl<T> Clone for Uniform<T> {
+    fn clone(&self) -> Self {
+        Self {
+            location: self.location,
+            program: self.program,
+            name: Rc::clone(&self.name),
+            _marker: PhantomData,
+        }
+    }
+}
+
+impl<T> std::fmt::Debug for Uniform<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Uniform").field("name", &self.name).finish()
+    }
+}
+
+pub trait IntoUniform<T: Into<UniformValue>> {
+    /// Name used for diagnostics and type lookup.
+    fn name(&self) -> &str;
+    fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation>;
+    fn is_present(&self, kernel: &Kernel) -> bool;
+}
+
+impl<T: Into<UniformValue>> IntoUniform<T> for &str {
+    fn name(&self) -> &str { self }
+
+    fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
+        kernel.uniform_location(self).ok_or_else(|| ComputeError::UniformNotFound {
+            name: (*self).to_string(),
+        })
+    }
+
+    fn is_present(&self, kernel: &Kernel) -> bool {
+        kernel.has_uniform(self)
+    }
+}
+
+impl<T: Into<UniformValue>> IntoUniform<T> for String {
+    fn name(&self) -> &str { self }
+
+    fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
+        kernel.uniform_location(self).ok_or_else(|| ComputeError::UniformNotFound {
+            name: self.clone(),
+        })
+    }
+
+    fn is_present(&self, kernel: &Kernel) -> bool {
+        kernel.has_uniform(self)
+    }
+}
+
+impl<T: Into<UniformValue>> IntoUniform<T> for Uniform<T> {
+    fn name(&self) -> &str { &self.name }
+
+    fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
+        if self.program != kernel.program {
+            return Err(ComputeError::UniformKernelMismatch { name: self.name.to_string() });
+        }
+        Ok(self.location)
+    }
+
+    fn is_present(&self, kernel: &Kernel) -> bool {
+        self.program == kernel.program
+    }
+}
+
+impl<T: Into<UniformValue>> IntoUniform<T> for &Uniform<T> {
+    fn name(&self) -> &str { &self.name }
+
+    fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
+        (**self).resolve(kernel)
+    }
+
+    fn is_present(&self, kernel: &Kernel) -> bool {
+        (**self).is_present(kernel)
+    }
+}
+
 pub struct Kernel {
     pub(crate) device: ComputeDevice,
     pub(crate) program: glow::Program,
     uniforms: RefCell<HashMap<String, Option<UniformLocation>>>,
+    uniform_types: HashMap<String, u32>,
     local_size: [u32; 3],
 }
 
@@ -97,13 +189,30 @@ impl Kernel {
         self.local_size
     }
 
+    /// Look up and cache a uniform location by name at kernel initialization time.
+    /// This catches typos and missing/inactive uniforms immediately when the kernel is loaded or queried.
+    pub fn uniform<T: Into<UniformValue>>(&self, name: &str) -> Result<Uniform<T>> {
+        let location = self.uniform_location(name).ok_or_else(|| ComputeError::UniformNotFound {
+            name: name.to_string(),
+        })?;
+        Ok(Uniform {
+            location,
+            program: self.program,
+            name: Rc::from(name),
+            _marker: PhantomData,
+        })
+    }
+
+
     ///Return uniform location
     pub(crate) fn uniform_location(&self, name: &str) -> Option<UniformLocation> {
-        *self
-            .uniforms
-            .borrow_mut()
-            .entry(name.to_string())
-            .or_insert_with(|| unsafe { self.device.gl.get_uniform_location(self.program, name) })
+        let cached = self.uniforms.borrow().get(name).copied();
+        if let Some(loc) = cached {
+            return loc;
+        }
+        let loc = unsafe { self.device.gl.get_uniform_location(self.program, name) };
+        self.uniforms.borrow_mut().insert(name.to_owned(), loc);
+        loc
     }
 
     /// Check if name has uniform
@@ -162,10 +271,20 @@ impl Kernel {
             );
             let local_size = size.map(|n| n as u32);
 
+            let mut uniform_types = HashMap::new();
+            for i in 0..gl.get_active_uniforms(program) {
+                if let Some(u) = gl.get_active_uniform(program, i) {
+                    // Arrays are reported as "name[0]".
+                    let name = u.name.strip_suffix("[0]").unwrap_or(&u.name).to_owned();
+                    uniform_types.insert(name, u.utype);
+                }
+            }
+
             Ok(Self {
                 device,
                 program,
                 uniforms: RefCell::new(HashMap::new()),
+                uniform_types,
                 local_size,
             })
         }
@@ -249,7 +368,7 @@ impl<'a> DispatchBuilder<'a> {
 
         if binding >= self.kernel.device.caps.max_shader_storage_buffer_bindings {
             self.invalid_binding = Some(binding);
-            return Ok(self);
+            return Err(ComputeError::InvalidBinding { binding, max: self.kernel.device.caps.max_shader_storage_buffer_bindings});
         }
 
         // SAFETY: `buffer.id` is a live buffer on the same context.
@@ -262,18 +381,26 @@ impl<'a> DispatchBuilder<'a> {
         }
         Ok(self)
     }
+    
 
-    /// Sets a named GLSL uniform value on this kernel's program.
-    pub fn set_uniform<U: Into<UniformValue>>(
+    /// Sets a named or pre-cached typed GLSL uniform value on this kernel's program.
+    pub fn set_uniform<T, K>(
         &mut self,
-        name: &str,
-        value: U,
-    ) -> Result<&mut Self> {
-        let Some(loc) = self.kernel.uniform_location(name) else {
-            return Err(ComputeError::UniformNotFound {
-                name: name.to_string(),
-            });
-        };
+        key: K,
+        value: T,
+    ) -> Result<&mut Self>
+    where
+        T: Into<UniformValue>,
+        K: IntoUniform<T>,
+    {
+        let loc = key.resolve(self.kernel)?;
+
+        let mut value = value.into();
+        if let Some(&ty) = self.kernel.uniform_types.get(key.name()) {
+            value = coerce_uniform(ty, value).ok_or_else(|| ComputeError::UniformTypeMismatch {
+                name: key.name().to_string(),
+            })?;
+        }
 
         self.use_kernel_program();
         let gl = &self.kernel.device.gl;
@@ -281,6 +408,7 @@ impl<'a> DispatchBuilder<'a> {
         // SAFETY: the program is current and `loc` belongs to it.
         unsafe {
             // Discard stale errors so they aren't blamed on this call.
+            #[cfg(debug_assertions)]
             while gl.get_error() != glow::NO_ERROR {}
 
             match value.into() {
@@ -300,10 +428,9 @@ impl<'a> DispatchBuilder<'a> {
                 UniformValue::Mat4(v) => gl.uniform_matrix_4_f32_slice(Some(&loc), false, &v),
             }
 
+            #[cfg(debug_assertions)]
             if gl.get_error() != glow::NO_ERROR {
-                return Err(ComputeError::UniformTypeMismatch {
-                    name: name.to_string(),
-                });
+                return Err(ComputeError::UniformTypeMismatch { name: key.name().to_string() });
             }
         }
 
@@ -312,13 +439,17 @@ impl<'a> DispatchBuilder<'a> {
 
     /// Like `set_uniform`, but does nothing if the uniform is inactive.
     /// Note that this also ignores misspelled names.
-    pub fn set_uniform_if_present<U: Into<UniformValue>>(
+    pub fn set_uniform_if_present<T, K>(
         &mut self,
-        name: &str,
-        value: U,
-    ) -> Result<&mut Self> {
-        if self.kernel.has_uniform(name) {
-            self.set_uniform(name, value)
+        key: K,
+        value: T,
+    ) -> Result<&mut Self>
+    where
+        T: Into<UniformValue>,
+        K: IntoUniform<T>,
+    {
+        if key.is_present(self.kernel) {
+            self.set_uniform(key, value)
         } else {
             Ok(self)
         }
@@ -384,5 +515,38 @@ impl<'a> DispatchBuilder<'a> {
     pub fn run_3d(&mut self, width: u32, height: u32, depth: u32) -> Result<()> {
         let [x, y, z] = self.kernel.local_size;
         self.run_groups(width.div_ceil(x), height.div_ceil(y), depth.div_ceil(z))
+    }
+}
+
+/// Fixes up unsuffixed integer literals, then checks the value against the GLSL type.
+fn coerce_uniform(ty: u32, v: UniformValue) -> Option<UniformValue> {
+    use UniformValue as V;
+    let v = match (ty, v) {
+        (glow::UNSIGNED_INT, V::Int(i)) if i >= 0 => V::Uint(i as u32),
+        (glow::INT, V::Uint(u)) if u <= i32::MAX as u32 => V::Int(u as i32),
+        (_, v) => v,
+    };
+    accepts(ty, &v).then_some(v)
+}
+
+fn accepts(ty: u32, v: &UniformValue) -> bool {
+    use UniformValue as V;
+    match ty {
+        glow::FLOAT => matches!(v, V::Float(_)),
+        glow::FLOAT_VEC2 => matches!(v, V::Vec2(_)),
+        glow::FLOAT_VEC3 => matches!(v, V::Vec3(_)),
+        glow::FLOAT_VEC4 => matches!(v, V::Vec4(_)),
+        glow::INT => matches!(v, V::Int(_)),
+        glow::INT_VEC2 => matches!(v, V::IVec2(_)),
+        glow::INT_VEC3 => matches!(v, V::IVec3(_)),
+        glow::INT_VEC4 => matches!(v, V::IVec4(_)),
+        glow::UNSIGNED_INT => matches!(v, V::Uint(_)),
+        glow::UNSIGNED_INT_VEC2 => matches!(v, V::UVec2(_)),
+        glow::UNSIGNED_INT_VEC3 => matches!(v, V::UVec3(_)),
+        glow::UNSIGNED_INT_VEC4 => matches!(v, V::UVec4(_)),
+        glow::BOOL => matches!(v, V::Bool(_)),
+        glow::FLOAT_MAT4 => matches!(v, V::Mat4(_)),
+        // Images, samplers, mat2/3, etc.: pass through and let GL decide.
+        _ => true,
     }
 }

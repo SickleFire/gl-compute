@@ -59,4 +59,7 @@ pub enum ComputeError {
 
     #[error("failed to map buffer (GL error {0:#x})")]
     MapFailed(u32),
+
+    #[error("uniform kernel mismatch (Uniform name: {name}")]
+    UniformKernelMismatch { name: String },
 }

@@ -1,7 +1,7 @@
 mod common;
 
 use common::with_device;
-use gl_compute::{BufferUsage, ComputeDevice, ComputeError, PingPong};
+use gl_compute::{BufferUsage, ComputeDevice, ComputeError, PingPong, Uniform};
 
 const SCALE_GLSL: &str = r#"
 #version 430 core
@@ -231,6 +231,26 @@ fn check_uniform_type_mismatch(device: &ComputeDevice) -> Result<(), Box<dyn std
         result,
         Err(ComputeError::UniformTypeMismatch { .. })
     ));
+    Ok(())
+}
+
+fn check_typed_uniform_handle(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[3.0_f32], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    let factor_uniform: Uniform<f32> = kernel.uniform("factor")?;
+    let len_uniform: Uniform<u32> = kernel.uniform("len")?;
+
+    kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform(&factor_uniform, 2.0_f32)?
+        .set_uniform(&len_uniform, 1_u32)?
+        .set_uniform_if_present(&factor_uniform, 3.0_f32)?
+        .run_1d(1)?;
+
+    device.finish();
+    let actual = buf.read_vec()?;
+    assert_eq!(actual, vec![9.0_f32]); // 3.0 * 3.0 = 9.0
     Ok(())
 }
 
@@ -611,4 +631,5 @@ gpu_tests! {
     mapped_roundtrip => check_mapped_roundtrip,
     mapped_zero_length => check_mapped_zero_length,
     mapped_write_then_dispatch => check_mapped_write_then_dispatch,
+    typed_uniform_handle => check_typed_uniform_handle,
 }
