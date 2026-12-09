@@ -155,9 +155,9 @@ fn run_matmul(device: &ComputeDevice) -> Result<()> {
         .bind_buffer(0, &a_buf)
         .bind_buffer(1, &b_buf)
         .bind_buffer(2, &c_buf)
-        .set_uniform("m", M as u32)?
-        .set_uniform("k", K as u32)?
-        .set_uniform("n", N as u32)?
+        .set_uniform("m", M as u32)
+        .set_uniform("k", K as u32)
+        .set_uniform("n", N as u32)
         .run_2d(N as u32, M as u32)?;
 
     device.finish();

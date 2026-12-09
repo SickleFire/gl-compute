@@ -34,6 +34,22 @@ impl BufferUsage {
     }
 }
 
+/// Upper bound on how many queued GL errors [`drain_gl_errors`] will discard.
+///
+/// After a lost context `glGetError` keeps returning `GL_CONTEXT_LOST`, so an
+/// unbounded drain loop would never finish.
+const MAX_DRAINED_GL_ERRORS: usize = 16;
+
+/// Discards stale GL errors so they aren't blamed on the next call.
+pub(crate) fn drain_gl_errors(gl: &glow::Context) {
+    for _ in 0..MAX_DRAINED_GL_ERRORS {
+        // SAFETY: `get_error` has no preconditions beyond a current context.
+        if unsafe { gl.get_error() } == glow::NO_ERROR {
+            break;
+        }
+    }
+}
+
 pub struct Buffer<T: GpuPod> {
     pub(crate) device: ComputeDevice,
     pub(crate) id: glow::Buffer,
@@ -90,10 +106,14 @@ impl<T: GpuPod> Buffer<T> {
     /// # Synchronization & Performance Note
     ///
     /// Calling `read_vec()` (or [`read_into()`](Self::read_into), [`map_read()`](Buffer::map_read))
-    /// inherently **blocks the CPU** until all preceding GPU commands modifying that buffer have completed.
+    /// inherently **blocks the CPU** until the GPU work already submitted for that buffer
+    /// has finished.
     ///
-    /// - **Automatic Synchronization:** Read operations and map guards automatically synchronize
-    ///   with the specific GPU operations targeting that buffer.
+    /// - **Barriers are required:** a read only sees a dispatch's writes if a memory
+    ///   barrier was issued after that dispatch. Dispatches do this by default
+    ///   (`SHADER_STORAGE | BUFFER_UPDATE`). If you used `no_barrier()` or a custom
+    ///   barrier without `BUFFER_UPDATE`, issue one yourself before reading, or the
+    ///   read may return stale data.
     /// - **Pipeline Stalling:** Frequent readbacks or mapping active compute buffers force CPU-GPU
     ///   serialization, stalling the GPU pipeline. Keep intermediate data on the GPU across multiple
     ///   passes (e.g. using `PingPong` or chained dispatches) and only read back at the end of a
@@ -109,8 +129,10 @@ impl<T: GpuPod> Buffer<T> {
     /// # Synchronization & Performance Note
     ///
     /// Like [`read_vec()`], calling `read_into()` blocks the CPU until preceding GPU operations
-    /// on this buffer finish. Frequent readbacks cause CPU-GPU synchronization bottlenecks and stall
-    /// the GPU pipeline. Prefer keeping intermediate data on the GPU across passes.
+    /// on this buffer finish, and it only sees a dispatch's writes if a barrier was issued
+    /// after that dispatch (see [`read_vec()`]). Frequent readbacks cause CPU-GPU
+    /// synchronization bottlenecks and stall the GPU pipeline. Prefer keeping intermediate
+    /// data on the GPU across passes.
     pub fn read_into(&self, out: &mut [T]) -> Result<()> {
         if out.len() != self.len {
             return Err(ComputeError::OutOfBounds {
@@ -162,7 +184,7 @@ impl<T: GpuPod> Buffer<T> {
         unsafe {
             let id = gl.create_buffer().map_err(ComputeError::GlError)?;
 
-            while gl.get_error() != glow::NO_ERROR {}
+            drain_gl_errors(gl);
 
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(id));
             match init_bytes {
@@ -231,5 +253,3 @@ pub(crate) fn gl_size<T>(len: usize) -> Result<i32> {
         .and_then(|n| i32::try_from(n).ok())
         .ok_or(ComputeError::BufferTooLarge)
 }
-
-

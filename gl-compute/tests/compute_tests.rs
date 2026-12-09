@@ -190,8 +190,8 @@ fn check_non_multiple_of_256_dispatch(
     kernel
         .dispatch()
         .bind_buffer(0, &buf)
-        .set_uniform("factor", factor)?
-        .set_uniform("len", N as u32)?
+        .set_uniform("factor", factor)
+        .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
 
     device.finish();
@@ -208,6 +208,16 @@ fn check_non_multiple_of_256_dispatch(
     Ok(())
 }
 
+fn check_local_size(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let scale = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    assert_eq!(scale.local_size(), [256, 1, 1]);
+
+    // Only `local_size_x` is declared; y and z default to 1.
+    let uniforms = device.create_kernel_from_glsl(UNIFORMS_GLSL)?;
+    assert_eq!(uniforms.local_size(), [1, 1, 1]);
+    Ok(())
+}
+
 fn check_invalid_shader(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     let result = device.create_kernel_from_glsl("not glsl");
     assert!(matches!(result, Err(ComputeError::ShaderCompile(_))));
@@ -219,14 +229,15 @@ fn check_missing_uniform(device: &ComputeDevice) -> Result<(), Box<dyn std::erro
     assert!(kernel.has_uniform("factor"));
     assert!(!kernel.has_uniform("nope"));
 
-    let result = kernel.dispatch().set_uniform("nope", 1.0f32).map(|_| ());
+    // Builder errors are deferred and surface at `run_*`.
+    let result = kernel.dispatch().set_uniform("nope", 1.0f32).run_1d(1);
     assert!(matches!(result, Err(ComputeError::UniformNotFound { .. })));
     Ok(())
 }
 
 fn check_uniform_type_mismatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
-    let result = kernel.dispatch().set_uniform("factor", 1_i32).map(|_| ());
+    let result = kernel.dispatch().set_uniform("factor", 1_i32).run_1d(1);
     assert!(matches!(
         result,
         Err(ComputeError::UniformTypeMismatch { .. })
@@ -243,14 +254,95 @@ fn check_typed_uniform_handle(device: &ComputeDevice) -> Result<(), Box<dyn std:
     kernel
         .dispatch()
         .bind_buffer(0, &buf)
-        .set_uniform(&factor_uniform, 2.0_f32)?
-        .set_uniform(&len_uniform, 1_u32)?
-        .set_uniform_if_present(&factor_uniform, 3.0_f32)?
+        .set_uniform(&factor_uniform, 2.0_f32)
+        .set_uniform(&len_uniform, 1_u32)
+        .set_uniform_if_present(&factor_uniform, 3.0_f32)
         .run_1d(1)?;
 
     device.finish();
     let actual = buf.read_vec()?;
     assert_eq!(actual, vec![9.0_f32]); // 3.0 * 3.0 = 9.0
+    Ok(())
+}
+
+fn check_typed_uniform_type_checked_at_creation(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+
+    // `factor` is a float: wrong types are rejected when the handle is created.
+    assert!(matches!(
+        kernel.uniform::<[f32; 3]>("factor"),
+        Err(ComputeError::UniformTypeMismatch { .. })
+    ));
+    assert!(matches!(
+        kernel.uniform::<i32>("factor"),
+        Err(ComputeError::UniformTypeMismatch { .. })
+    ));
+
+    // Unknown names are still reported.
+    assert!(matches!(
+        kernel.uniform::<f32>("nope"),
+        Err(ComputeError::UniformNotFound { .. })
+    ));
+
+    // Unsuffixed integer literals may still feed a `uint` uniform.
+    assert!(kernel.uniform::<i32>("len").is_ok());
+    Ok(())
+}
+
+fn check_uniform_handle_rejected_by_other_kernel(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let a = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    let b = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    let handle: Uniform<f32> = a.uniform("factor")?;
+
+    let result = b.dispatch().set_uniform(&handle, 1.0_f32).run_1d(1);
+    assert!(matches!(
+        result,
+        Err(ComputeError::UniformKernelMismatch { .. })
+    ));
+
+    // The kernel that created it still accepts it.
+    a.dispatch().set_uniform(&handle, 1.0_f32).set_uniform("len", 0_u32).run_1d(0)?;
+    Ok(())
+}
+
+fn check_builder_error_prevents_dispatch(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[2.0_f32], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+
+    let result = kernel
+        .dispatch()
+        .bind_buffer(0, &buf)
+        .set_uniform("factor", 3.0_f32)
+        .set_uniform("nope", 1.0_f32)
+        .set_uniform("len", 1_u32)
+        .run_1d(1);
+    assert!(matches!(result, Err(ComputeError::UniformNotFound { .. })));
+
+    // Nothing was dispatched.
+    device.finish();
+    assert_eq!(buf.read_vec()?, [2.0]);
+    Ok(())
+}
+
+fn check_first_builder_error_wins(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[1.0_f32], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+    let max = device.caps().max_shader_storage_buffer_bindings;
+
+    let result = kernel
+        .dispatch()
+        .bind_buffer(max, &buf)
+        .set_uniform("nope", 1.0_f32)
+        .run_1d(1);
+    assert!(matches!(result, Err(ComputeError::InvalidBinding { .. })));
     Ok(())
 }
 
@@ -274,14 +366,14 @@ fn check_uniform_variants(device: &ComputeDevice) -> Result<(), Box<dyn std::err
     kernel
         .dispatch()
         .bind_buffer(0, &buf)
-        .set_uniform("i2", [-1_i32, -2])?
-        .set_uniform("i3", [-3_i32, -4, -5])?
-        .set_uniform("i4", [-6_i32, -7, -8, -9])?
-        .set_uniform("u2", [1_u32, 2])?
-        .set_uniform("u3", [3_u32, 4, 5])?
-        .set_uniform("u4", [6_u32, 7, 8, 9])?
-        .set_uniform("flag", true)?
-        .set_uniform("m", translate)?
+        .set_uniform("i2", [-1_i32, -2])
+        .set_uniform("i3", [-3_i32, -4, -5])
+        .set_uniform("i4", [-6_i32, -7, -8, -9])
+        .set_uniform("u2", [1_u32, 2])
+        .set_uniform("u3", [3_u32, 4, 5])
+        .set_uniform("u4", [6_u32, 7, 8, 9])
+        .set_uniform("flag", true)
+        .set_uniform("m", translate)
         .run_1d(1)?;
 
     assert_eq!(
@@ -301,9 +393,9 @@ fn check_set_uniform_if_present(device: &ComputeDevice) -> Result<(), Box<dyn st
     kernel
         .dispatch()
         .bind_buffer(0, &buf)
-        .set_uniform_if_present("nope", 1.0_f32)? // ignored
-        .set_uniform_if_present("factor", 3.0_f32)? // applied
-        .set_uniform("len", 1_u32)?
+        .set_uniform_if_present("nope", 1.0_f32) // ignored
+        .set_uniform_if_present("factor", 3.0_f32) // applied
+        .set_uniform("len", 1_u32)
         .run_1d(1)?;
 
     assert_eq!(buf.read_vec()?, [6.0]);
@@ -320,8 +412,8 @@ fn check_no_barrier(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Er
         kernel
             .dispatch()
             .bind_buffer(0, buf)
-            .set_uniform("factor", 10.0_f32)?
-            .set_uniform("len", 1_u32)?
+            .set_uniform("factor", 10.0_f32)
+            .set_uniform("len", 1_u32)
             .no_barrier()
             .run_1d(1)?;
     }
@@ -354,8 +446,8 @@ fn check_workgroup_count_exceeded(
     let err = kernel
         .dispatch()
         .bind_buffer(0, &buf)
-        .set_uniform("factor", 2.0_f32)?
-        .set_uniform("len", 256_u32)?
+        .set_uniform("factor", 2.0_f32)
+        .set_uniform("len", 256_u32)
         .run_groups(over_limit_x, 1, 1)
         .unwrap_err();
 
@@ -364,7 +456,7 @@ fn check_workgroup_count_exceeded(
             assert_eq!(requested, [over_limit_x, 1, 1]);
             assert_eq!(max, device.caps().max_work_group_count);
         }
-        other => panic!("expected ComputeError::WorkGroupSizeExceeded, got {other:?}"),
+        other => panic!("expected ComputeError::WorkGroupCountExceeded, got {other:?}"),
     }
 
     Ok(())
@@ -388,8 +480,8 @@ fn check_chained_multipass_with_barrier(
     scale_kernel
         .dispatch()
         .bind_buffer(0, &buf)
-        .set_uniform("factor", factor)?
-        .set_uniform("len", N as u32)?
+        .set_uniform("factor", factor)
+        .set_uniform("len", N as u32)
         .barrier(gl_compute::Barrier::SHADER_STORAGE)
         .run_1d(N as u32)?;
 
@@ -397,8 +489,8 @@ fn check_chained_multipass_with_barrier(
     bias_kernel
         .dispatch()
         .bind_buffer(0, &buf)
-        .set_uniform("bias", bias)?
-        .set_uniform("len", N as u32)?
+        .set_uniform("bias", bias)
+        .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
 
     device.finish();
@@ -432,7 +524,7 @@ fn run_ping_pong_steps(
             .dispatch()
             .bind_buffer(0, pp.front())
             .bind_buffer(1, pp.back())
-            .set_uniform("len", n as u32)?
+            .set_uniform("len", n as u32)
             .run_1d(n as u32)?;
         pp.swap();
     }
@@ -583,8 +675,8 @@ fn check_mapped_write_then_dispatch(device: &ComputeDevice) -> Result<(), Box<dy
     kernel
         .dispatch()
         .bind_buffer(0, &buf)
-        .set_uniform("factor", 2.0_f32)?
-        .set_uniform("len", N as u32)?
+        .set_uniform("factor", 2.0_f32)
+        .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
     device.finish();
 
@@ -611,6 +703,7 @@ gpu_tests! {
     buffer_out_of_bounds_errors => check_buffer_out_of_bounds_errors,
     zero_length_buffer_operations => check_zero_length_buffer_operations,
     non_multiple_of_256_dispatch => check_non_multiple_of_256_dispatch,
+    local_size => check_local_size,
     workgroup_count_exceeded => check_workgroup_count_exceeded,
     chained_multipass_with_barrier => check_chained_multipass_with_barrier,
     invalid_shader => check_invalid_shader,
@@ -621,6 +714,8 @@ gpu_tests! {
     set_uniform_if_present => check_set_uniform_if_present,
     no_barrier => check_no_barrier,
     invalid_binding => check_invalid_binding,
+    builder_error_prevents_dispatch => check_builder_error_prevents_dispatch,
+    first_builder_error_wins => check_first_builder_error_wins,
     ping_pong_odd_and_even_steps => check_ping_pong_odd_and_even_steps,
     ping_pong_swap_exposes_other_buffer => check_ping_pong_swap_exposes_other_buffer,
     ping_pong_length_mismatch => check_ping_pong_length_mismatch,
@@ -632,4 +727,6 @@ gpu_tests! {
     mapped_zero_length => check_mapped_zero_length,
     mapped_write_then_dispatch => check_mapped_write_then_dispatch,
     typed_uniform_handle => check_typed_uniform_handle,
+    typed_uniform_type_checked_at_creation => check_typed_uniform_type_checked_at_creation,
+    uniform_handle_rejected_by_other_kernel => check_uniform_handle_rejected_by_other_kernel,
 }

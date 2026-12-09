@@ -135,8 +135,8 @@ fn run_saxpy(device: &ComputeDevice) -> Result<()> {
         .dispatch()
         .bind_buffer(0, &buf_x)
         .bind_buffer(1, &buf_y)
-        .set_uniform("alpha", alpha)?
-        .set_uniform("len", N as u32)?
+        .set_uniform("alpha", alpha)
+        .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
 
     device.finish();

@@ -2,13 +2,18 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::buffer::{Buffer, GpuPod};
+use crate::buffer::{drain_gl_errors, Buffer, GpuPod};
 use crate::device::ComputeDevice;
 use crate::error::Result;
 use crate::ComputeError;
 use bitflags::bitflags;
 use glow::{HasContext, UniformLocation, COMPUTE_SHADER};
+
+/// Source of unique kernel ids. GL program names are recycled after deletion,
+/// so they can't be used to tell kernels apart over time.
+static NEXT_KERNEL_ID: AtomicU64 = AtomicU64::new(1);
 
 bitflags! {
     /// Flags wrapping `glMemoryBarrier` bitmasks.
@@ -87,10 +92,47 @@ impl From<[f32; 3]> for UniformValue {
     }
 }
 
+/// A Rust type that maps onto a GLSL uniform type.
+///
+/// Used by [`Kernel::uniform`] to check a handle's type against the shader
+/// when the handle is created, rather than when it is first set.
+pub trait UniformType: Into<UniformValue> {
+    /// A representative value, used only to check compatibility with the
+    /// shader's declared type.
+    #[doc(hidden)]
+    fn probe() -> UniformValue;
+}
+
+macro_rules! uniform_type {
+    ($($ty:ty => $probe:expr),* $(,)?) => {
+        $(impl UniformType for $ty {
+            fn probe() -> UniformValue { $probe }
+        })*
+    };
+}
+
+uniform_type! {
+    f32 => UniformValue::Float(0.0),
+    i32 => UniformValue::Int(0),
+    u32 => UniformValue::Uint(0),
+    bool => UniformValue::Bool(false),
+    [f32; 2] => UniformValue::Vec2([0.0; 2]),
+    [f32; 3] => UniformValue::Vec3([0.0; 3]),
+    [f32; 4] => UniformValue::Vec4([0.0; 4]),
+    [i32; 2] => UniformValue::IVec2([0; 2]),
+    [i32; 3] => UniformValue::IVec3([0; 3]),
+    [i32; 4] => UniformValue::IVec4([0; 4]),
+    [u32; 2] => UniformValue::UVec2([0; 2]),
+    [u32; 3] => UniformValue::UVec3([0; 3]),
+    [u32; 4] => UniformValue::UVec4([0; 4]),
+    [f32; 16] => UniformValue::Mat4([0.0; 16]),
+}
+
 /// A strongly-typed, pre-cached uniform location handle, tied to the kernel that created it.
 pub struct Uniform<T> {
     pub(crate) location: UniformLocation,
-    pub(crate) program: glow::Program,
+    /// Unique id of the creating kernel (not the GL program name, which GL may reuse).
+    pub(crate) kernel_id: u64,
     pub(crate) name: Rc<str>,
     // fn() -> T: no Send/Sync/drop-check implications from T
     _marker: PhantomData<fn() -> T>,
@@ -101,7 +143,7 @@ impl<T> Clone for Uniform<T> {
     fn clone(&self) -> Self {
         Self {
             location: self.location,
-            program: self.program,
+            kernel_id: self.kernel_id,
             name: Rc::clone(&self.name),
             _marker: PhantomData,
         }
@@ -153,14 +195,14 @@ impl<T: Into<UniformValue>> IntoUniform<T> for Uniform<T> {
     fn name(&self) -> &str { &self.name }
 
     fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
-        if self.program != kernel.program {
+        if self.kernel_id != kernel.id {
             return Err(ComputeError::UniformKernelMismatch { name: self.name.to_string() });
         }
         Ok(self.location)
     }
 
     fn is_present(&self, kernel: &Kernel) -> bool {
-        self.program == kernel.program
+        self.kernel_id == kernel.id
     }
 }
 
@@ -179,6 +221,8 @@ impl<T: Into<UniformValue>> IntoUniform<T> for &Uniform<T> {
 pub struct Kernel {
     pub(crate) device: ComputeDevice,
     pub(crate) program: glow::Program,
+    /// Unique for the lifetime of the process; see [`NEXT_KERNEL_ID`].
+    pub(crate) id: u64,
     uniforms: RefCell<HashMap<String, Option<UniformLocation>>>,
     uniform_types: HashMap<String, u32>,
     local_size: [u32; 3],
@@ -190,19 +234,28 @@ impl Kernel {
     }
 
     /// Look up and cache a uniform location by name at kernel initialization time.
-    /// This catches typos and missing/inactive uniforms immediately when the kernel is loaded or queried.
-    pub fn uniform<T: Into<UniformValue>>(&self, name: &str) -> Result<Uniform<T>> {
+    /// This catches typos, inactive uniforms and type mismatches (e.g. `f32` for a
+    /// `vec3`) immediately, instead of when the uniform is first set.
+    pub fn uniform<T: UniformType>(&self, name: &str) -> Result<Uniform<T>> {
         let location = self.uniform_location(name).ok_or_else(|| ComputeError::UniformNotFound {
             name: name.to_string(),
         })?;
+
+        if let Some(&ty) = self.uniform_types.get(name) {
+            if coerce_uniform(ty, T::probe()).is_none() {
+                return Err(ComputeError::UniformTypeMismatch {
+                    name: name.to_string(),
+                });
+            }
+        }
+
         Ok(Uniform {
             location,
-            program: self.program,
+            kernel_id: self.id,
             name: Rc::from(name),
             _marker: PhantomData,
         })
     }
-
 
     ///Return uniform location
     pub(crate) fn uniform_location(&self, name: &str) -> Option<UniformLocation> {
@@ -219,12 +272,18 @@ impl Kernel {
     pub fn has_uniform(&self, name: &str) -> bool {
         self.uniform_location(name).is_some()
     }
+
     /// Starts configuring buffer bindings, uniforms, and dispatch dimensions.
+    ///
+    /// Builder methods never panic and never return errors themselves. The first
+    /// problem (device mismatch, bad binding index, unknown uniform, wrong uniform
+    /// type) is recorded, later configuration is skipped, and the error is returned
+    /// by the `run_*` call that finishes the chain.
     pub fn dispatch(&self) -> DispatchBuilder<'_> {
         DispatchBuilder {
             kernel: self,
             barrier: Barrier::SHADER_STORAGE | Barrier::BUFFER_UPDATE,
-            invalid_binding: None,
+            error: None,
         }
     }
 
@@ -248,7 +307,7 @@ impl Kernel {
                 Ok(p) => p,
                 Err(e) => {
                     gl.delete_shader(shader);
-                    return Err(ComputeError::ProgramLink(e));
+                    return Err(ComputeError::GlError(e));
                 }
             };
 
@@ -263,13 +322,15 @@ impl Kernel {
                 return Err(ComputeError::ProgramLink(log));
             }
 
-            let mut size = [0i32; 3];
-            gl::GetProgramiv(
-                program.0.get(),
-                gl::COMPUTE_WORK_GROUP_SIZE,
-                size.as_mut_ptr(),
-            );
-            let local_size = size.map(|n| n as u32);
+            let local_size = match read_local_size(program, glsl_source) {
+                Some(size) if size.iter().all(|&n| n > 0) => size,
+                _ => {
+                    gl.delete_program(program);
+                    return Err(ComputeError::ShaderCompile(
+                        "could not determine the compute shader's local_size".to_owned(),
+                    ));
+                }
+            };
 
             let mut uniform_types = HashMap::new();
             for i in 0..gl.get_active_uniforms(program) {
@@ -283,6 +344,7 @@ impl Kernel {
             Ok(Self {
                 device,
                 program,
+                id: NEXT_KERNEL_ID.fetch_add(1, Ordering::Relaxed),
                 uniforms: RefCell::new(HashMap::new()),
                 uniform_types,
                 local_size,
@@ -307,13 +369,72 @@ impl Drop for Kernel {
     }
 }
 
+/// Reads the compute work group size of a linked program.
+///
+/// `glow` has no wrapper for `COMPUTE_WORK_GROUP_SIZE`, so this uses the raw `gl`
+/// entry point when it has been loaded, and otherwise falls back to parsing
+/// `local_size_x/y/z = N` out of the source.
+fn read_local_size(program: glow::Program, source: &str) -> Option<[u32; 3]> {
+    if gl::GetProgramiv::is_loaded() {
+        let mut size = [0i32; 3];
+        // SAFETY: `program` is a linked compute program and `size` has room for 3 ints.
+        unsafe {
+            gl::GetProgramiv(
+                program.0.get(),
+                gl::COMPUTE_WORK_GROUP_SIZE,
+                size.as_mut_ptr(),
+            );
+        }
+        if size.iter().all(|&n| n > 0) {
+            return Some(size.map(|n| n as u32));
+        }
+    }
+    parse_local_size(source)
+}
+
+/// Best-effort parse of `layout(local_size_x = N, ...)`. Specialization-constant
+/// sizes (`local_size_x_id`) and sizes defined through macros aren't understood.
+fn parse_local_size(source: &str) -> Option<[u32; 3]> {
+    fn axis(source: &str, key: &str) -> Option<u32> {
+        let mut rest = source;
+        while let Some(i) = rest.find(key) {
+            let after = rest[i + key.len()..].trim_start();
+            if let Some(value) = after.strip_prefix('=') {
+                let value = value.trim_start();
+                let end = value
+                    .find(|c: char| !c.is_ascii_digit())
+                    .unwrap_or(value.len());
+                if let Ok(n) = value[..end].parse::<u32>() {
+                    return Some(n);
+                }
+            }
+            rest = &rest[i + key.len()..];
+        }
+        None
+    }
+
+    Some([
+        axis(source, "local_size_x")?,
+        axis(source, "local_size_y").unwrap_or(1),
+        axis(source, "local_size_z").unwrap_or(1),
+    ])
+}
+
 pub struct DispatchBuilder<'a> {
     pub(crate) kernel: &'a Kernel,
     pub(crate) barrier: Barrier,
-    invalid_binding: Option<u32>,
+    /// First error recorded while configuring; returned by `run_*`.
+    error: Option<ComputeError>,
 }
 
 impl<'a> DispatchBuilder<'a> {
+    /// Remembers the first error only; later ones are usually consequences of it.
+    fn record(&mut self, error: ComputeError) {
+        if self.error.is_none() {
+            self.error = Some(error);
+        }
+    }
+
     /// The current program is global GL state, so bind it before every use.
     fn use_kernel_program(&self) {
         // SAFETY: `program` is a linked compute program on this context.
@@ -324,16 +445,25 @@ impl<'a> DispatchBuilder<'a> {
 
     /// Binds a typed storage buffer to `binding` (`layout(binding = N)` in GLSL).
     ///
+    /// Problems (the buffer belongs to a different device, or `binding` is not below
+    /// the device's `max_shader_storage_buffer_bindings`) are recorded and returned
+    /// by the `run_*` call that finishes the chain.
+    ///
     /// Buffer bindings are global GL state: finish one dispatch chain
     /// before starting another.
     pub fn bind_buffer<T: GpuPod>(&mut self, binding: u32, buffer: &Buffer<T>) -> &mut Self {
-        assert!(
-            std::rc::Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl),
-            "buffer and kernel belong to different devices"
-        );
+        if self.error.is_some() {
+            return self;
+        }
 
-        if binding >= self.kernel.device.caps.max_shader_storage_buffer_bindings {
-            self.invalid_binding = Some(binding);
+        if !Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl) {
+            self.record(ComputeError::DeviceMismatch);
+            return self;
+        }
+
+        let max = self.kernel.device.caps.max_shader_storage_buffer_bindings;
+        if binding >= max {
+            self.record(ComputeError::InvalidBinding { binding, max });
             return self;
         }
 
@@ -348,57 +478,52 @@ impl<'a> DispatchBuilder<'a> {
         self
     }
 
-    /// Binds a typed storage buffer to `binding` (`layout(binding = N)` in GLSL) fallibly.
-    ///
-    /// Unlike [`DispatchBuilder::bind_buffer`], which panics if the buffer and kernel
-    /// belong to different devices, `try_bind_buffer` returns a [`ComputeError::DeviceMismatch`]
-    /// error instead.
-    ///
-    /// If the `binding` index exceeds the device's maximum supported shader storage
-    /// buffer bindings (`max_shader_storage_buffer_bindings`), it records the invalid
-    /// binding and returns `Ok(self)`, mirroring the behavior of [`bind_buffer`].
-    ///
-    /// Buffer bindings are global GL state: finish one dispatch chain
-    /// before starting another.
-    pub fn try_bind_buffer<T: GpuPod>(&mut self, binding: u32, buffer: &Buffer<T>) -> Result<&mut Self> {
-
-        if !std::rc::Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl){
-            return Err(ComputeError::DeviceMismatch);
-        };
-
-        if binding >= self.kernel.device.caps.max_shader_storage_buffer_bindings {
-            self.invalid_binding = Some(binding);
-            return Err(ComputeError::InvalidBinding { binding, max: self.kernel.device.caps.max_shader_storage_buffer_bindings});
-        }
-
-        // SAFETY: `buffer.id` is a live buffer on the same context.
-        unsafe {
-            self.kernel.device.gl.bind_buffer_base(
-                glow::SHADER_STORAGE_BUFFER,
-                binding,
-                Some(buffer.id),
-            );
-        }
-        Ok(self)
-    }
-    
-
     /// Sets a named or pre-cached typed GLSL uniform value on this kernel's program.
-    pub fn set_uniform<T, K>(
-        &mut self,
-        key: K,
-        value: T,
-    ) -> Result<&mut Self>
+    ///
+    /// Errors (unknown name, handle from another kernel, wrong type) are recorded and
+    /// returned by the `run_*` call that finishes the chain.
+    pub fn set_uniform<T, K>(&mut self, key: K, value: T) -> &mut Self
     where
         T: Into<UniformValue>,
         K: IntoUniform<T>,
     {
-        let loc = key.resolve(self.kernel)?;
+        if self.error.is_some() {
+            return self;
+        }
 
-        let mut value = value.into();
-        if let Some(&ty) = self.kernel.uniform_types.get(key.name()) {
+        let result = key
+            .resolve(self.kernel)
+            .and_then(|loc| self.apply_uniform(key.name(), loc, value.into()));
+        if let Err(error) = result {
+            self.record(error);
+        }
+        self
+    }
+
+    /// Like `set_uniform`, but does nothing if the uniform is inactive.
+    /// Note that this also ignores misspelled names.
+    pub fn set_uniform_if_present<T, K>(&mut self, key: K, value: T) -> &mut Self
+    where
+        T: Into<UniformValue>,
+        K: IntoUniform<T>,
+    {
+        if key.is_present(self.kernel) {
+            self.set_uniform(key, value)
+        } else {
+            self
+        }
+    }
+
+    fn apply_uniform(
+        &self,
+        name: &str,
+        loc: UniformLocation,
+        value: UniformValue,
+    ) -> Result<()> {
+        let mut value = value;
+        if let Some(&ty) = self.kernel.uniform_types.get(name) {
             value = coerce_uniform(ty, value).ok_or_else(|| ComputeError::UniformTypeMismatch {
-                name: key.name().to_string(),
+                name: name.to_string(),
             })?;
         }
 
@@ -408,10 +533,9 @@ impl<'a> DispatchBuilder<'a> {
         // SAFETY: the program is current and `loc` belongs to it.
         unsafe {
             // Discard stale errors so they aren't blamed on this call.
-            #[cfg(debug_assertions)]
-            while gl.get_error() != glow::NO_ERROR {}
+            drain_gl_errors(gl);
 
-            match value.into() {
+            match value {
                 UniformValue::Float(v) => gl.uniform_1_f32(Some(&loc), v),
                 UniformValue::Int(v) => gl.uniform_1_i32(Some(&loc), v),
                 UniformValue::Uint(v) => gl.uniform_1_u32(Some(&loc), v),
@@ -428,35 +552,21 @@ impl<'a> DispatchBuilder<'a> {
                 UniformValue::Mat4(v) => gl.uniform_matrix_4_f32_slice(Some(&loc), false, &v),
             }
 
-            #[cfg(debug_assertions)]
+            // Checked in every build profile so behavior doesn't differ between
+            // debug and release.
             if gl.get_error() != glow::NO_ERROR {
-                return Err(ComputeError::UniformTypeMismatch { name: key.name().to_string() });
+                return Err(ComputeError::UniformTypeMismatch {
+                    name: name.to_string(),
+                });
             }
         }
 
-        Ok(self)
-    }
-
-    /// Like `set_uniform`, but does nothing if the uniform is inactive.
-    /// Note that this also ignores misspelled names.
-    pub fn set_uniform_if_present<T, K>(
-        &mut self,
-        key: K,
-        value: T,
-    ) -> Result<&mut Self>
-    where
-        T: Into<UniformValue>,
-        K: IntoUniform<T>,
-    {
-        if key.is_present(self.kernel) {
-            self.set_uniform(key, value)
-        } else {
-            Ok(self)
-        }
+        Ok(())
     }
 
     /// Skips the barrier after dispatch. You must issue one yourself
-    /// before anything depends on this dispatch's writes.
+    /// before anything depends on this dispatch's writes (including reading
+    /// the buffers back on the CPU).
     pub fn no_barrier(&mut self) -> &mut Self {
         self.barrier = Barrier::empty();
         self
@@ -470,10 +580,12 @@ impl<'a> DispatchBuilder<'a> {
     }
 
     /// Dispatches `(groups_x, groups_y, groups_z)` workgroups.
+    ///
+    /// Returns the first error recorded while configuring the chain, if any,
+    /// without dispatching.
     pub fn run_groups(&mut self, groups_x: u32, groups_y: u32, groups_z: u32) -> Result<()> {
-        if let Some(binding) = self.invalid_binding {
-            let max = self.kernel.device.caps.max_shader_storage_buffer_bindings;
-            return Err(ComputeError::InvalidBinding { binding, max });
+        if let Some(error) = self.error.take() {
+            return Err(error);
         }
 
         let max = self.kernel.device.caps().max_work_group_count;

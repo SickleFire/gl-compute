@@ -147,9 +147,9 @@ fn run_grid_2d(device: &ComputeDevice) -> Result<()> {
         .dispatch()
         .bind_buffer(0, &src_buf)
         .bind_buffer(1, &dst_buf)
-        .set_uniform("width", WIDTH)?
-        .set_uniform("height", HEIGHT)?
-        .set_uniform("scale", scale)?
+        .set_uniform("width", WIDTH)
+        .set_uniform("height", HEIGHT)
+        .set_uniform("scale", scale)
         .run_2d(WIDTH, HEIGHT)?;
 
     device.finish();

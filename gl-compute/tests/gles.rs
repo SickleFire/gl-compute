@@ -35,7 +35,6 @@ fn portable_kernel_runs() {
             .dispatch()
             .bind_buffer(0, &buf)
             .set_uniform("len", 300_u32)
-            .unwrap()
             .run_1d(300)
             .unwrap();
         device.finish();
