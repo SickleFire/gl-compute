@@ -1,0 +1,100 @@
+use glow::HasContext;
+
+use crate::device::ComputeDevice;
+use crate::error::{ComputeError, Result};
+
+pub struct AtomicCounterBuffer {
+    pub(crate) device: ComputeDevice,
+    pub(crate) id: glow::Buffer,
+    pub(crate) len: usize,
+}
+
+impl AtomicCounterBuffer {
+    pub(crate) fn new(device: ComputeDevice, len: usize) -> Result<Self> {
+        let byte_len = len.checked_mul(4).and_then(|n| i32::try_from(n).ok())
+            .ok_or(ComputeError::BufferTooLarge)?;
+        let gl = &device.gl;
+        let id;
+        unsafe {
+            id = gl.create_buffer().map_err(ComputeError::GlError)?;
+            gl.bind_buffer(glow::ATOMIC_COUNTER_BUFFER, Some(id));
+            gl.buffer_data_size(glow::ATOMIC_COUNTER_BUFFER, byte_len, glow::DYNAMIC_COPY);
+            let error = gl.get_error();
+            gl.bind_buffer(glow::ATOMIC_COUNTER_BUFFER, None);
+            if error != glow::NO_ERROR {
+                gl.delete_buffer(id);
+                return Err(ComputeError::AllocationFailed(error));
+            }
+        }
+        Ok(Self { device, id, len })
+    }
+
+    pub fn len(&self) -> usize { self.len }
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+
+    pub fn read(&self) -> Result<Vec<u32>> {
+        let mut values = vec![0u32; self.len];
+        if values.is_empty() {
+            return Ok(values);
+        }
+        let byte_len = i32::try_from(self.len * 4).map_err(|_| ComputeError::BufferTooLarge)?;
+        let gl = &self.device.gl;
+        unsafe {
+            gl.bind_buffer(glow::ATOMIC_COUNTER_BUFFER, Some(self.id));
+            let ptr = gl.map_buffer_range(
+                glow::ATOMIC_COUNTER_BUFFER,
+                0,
+                byte_len,
+                glow::MAP_READ_BIT,
+            );
+            if ptr.is_null() {
+                let error = gl.get_error();
+                gl.bind_buffer(glow::ATOMIC_COUNTER_BUFFER, None);
+                return Err(ComputeError::MapFailed(error));
+            }
+            let src = std::slice::from_raw_parts(ptr.cast::<u32>(), self.len);
+            values.copy_from_slice(src);
+            gl.unmap_buffer(glow::ATOMIC_COUNTER_BUFFER);
+            gl.bind_buffer(glow::ATOMIC_COUNTER_BUFFER, None);
+        }
+        Ok(values)
+    }
+
+    pub fn reset(&mut self) -> Result<()> {
+        self.write(&vec![0u32; self.len])
+    }
+
+    pub fn write(&mut self, values: &[u32]) -> Result<()> {
+        if values.len() != self.len {
+            return Err(ComputeError::OutOfBounds {
+                offset: 0,
+                len: values.len(),
+                capacity: self.len,
+            });
+        }
+        if values.is_empty() {
+            return Ok(());
+        }
+        let bytes = bytemuck::cast_slice(values);
+        let gl = &self.device.gl;
+        unsafe {
+            gl.bind_buffer(glow::ATOMIC_COUNTER_BUFFER, Some(self.id));
+            gl.buffer_sub_data_u8_slice(glow::ATOMIC_COUNTER_BUFFER, 0, bytes);
+            gl.bind_buffer(glow::ATOMIC_COUNTER_BUFFER, None);
+        }
+        Ok(())
+    }
+
+    pub fn set_label(&self, label: &str) {
+        let gl = &self.device.gl;
+        if gl.supports_debug() {
+            unsafe { gl.object_label(glow::BUFFER, self.id.0.get(), Some(label)) }
+        }
+    }
+}
+
+impl Drop for AtomicCounterBuffer {
+    fn drop(&mut self) {
+        unsafe { self.device.gl.delete_buffer(self.id) }
+    }
+}

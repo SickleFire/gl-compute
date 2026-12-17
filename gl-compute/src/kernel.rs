@@ -5,8 +5,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::buffer::{drain_gl_errors, Buffer, GpuPod};
+use crate::atomic::AtomicCounterBuffer;
 use crate::device::ComputeDevice;
 use crate::error::Result;
+use crate::image::{ImageAccess, StorageImage};
 use crate::ComputeError;
 use bitflags::bitflags;
 use glow::{HasContext, UniformLocation, COMPUTE_SHADER};
@@ -22,7 +24,9 @@ bitflags! {
         const SHADER_STORAGE = glow::SHADER_STORAGE_BARRIER_BIT;
         const UNIFORM = glow::UNIFORM_BARRIER_BIT;
         const BUFFER_UPDATE = glow::BUFFER_UPDATE_BARRIER_BIT;
+        const ATOMIC_COUNTER = glow::ATOMIC_COUNTER_BARRIER_BIT;
         const TEXTURE_FETCH = glow::TEXTURE_FETCH_BARRIER_BIT;
+        const SHADER_IMAGE = glow::SHADER_IMAGE_ACCESS_BARRIER_BIT;
         const ALL = glow::ALL_BARRIER_BITS;
     }
 }
@@ -282,7 +286,11 @@ impl Kernel {
     pub fn dispatch(&self) -> DispatchBuilder<'_> {
         DispatchBuilder {
             kernel: self,
-            barrier: Barrier::SHADER_STORAGE | Barrier::BUFFER_UPDATE,
+            barrier: Barrier::SHADER_STORAGE
+                | Barrier::BUFFER_UPDATE
+                | Barrier::ATOMIC_COUNTER
+                | Barrier::SHADER_IMAGE
+                | Barrier::TEXTURE_FETCH,
             error: None,
         }
     }
@@ -478,6 +486,66 @@ impl<'a> DispatchBuilder<'a> {
         self
     }
 
+    pub fn bind_image(
+        &mut self,
+        binding: u32,
+        image: &StorageImage,
+        level: i32,
+        access: ImageAccess,
+    ) -> &mut Self {
+        if self.error.is_some() {
+            return self;
+        }
+        if !Rc::ptr_eq(&image.device.gl, &self.kernel.device.gl) {
+            self.record(ComputeError::DeviceMismatch);
+            return self;
+        }
+        let max = self.kernel.device.caps.max_image_units;
+        if binding >= max {
+            self.record(ComputeError::InvalidImageBinding { binding, max });
+            return self;
+        }
+        unsafe {
+            self.kernel.device.gl.bind_image_texture(
+                binding,
+                Some(image.id),
+                level,
+                false,
+                0,
+                access.to_gl(),
+                image.format.internal_format(),
+            );
+        }
+        self
+    }
+
+    pub fn bind_atomic_counter(
+        &mut self,
+        binding: u32,
+        counters: &AtomicCounterBuffer,
+    ) -> &mut Self {
+        if self.error.is_some() {
+            return self;
+        }
+        if !Rc::ptr_eq(&counters.device.gl, &self.kernel.device.gl) {
+            self.record(ComputeError::DeviceMismatch);
+            return self;
+        }
+        let max = self.kernel.device.caps.max_atomic_counter_buffer_bindings;
+        if binding >= max {
+            self.record(ComputeError::InvalidAtomicCounterBinding { binding, max });
+            return self;
+        }
+        unsafe {
+            self.kernel.device.gl.bind_buffer_base(
+                glow::ATOMIC_COUNTER_BUFFER,
+                binding,
+                Some(counters.id),
+            );
+        }
+        self
+    }
+
     /// Sets a named or pre-cached typed GLSL uniform value on this kernel's program.
     ///
     /// Errors (unknown name, handle from another kernel, wrong type) are recorded and
@@ -573,7 +641,7 @@ impl<'a> DispatchBuilder<'a> {
     }
 
     /// Overrides the memory barrier issued after `glDispatchCompute`
-    /// (default: `SHADER_STORAGE | BUFFER_UPDATE`).
+    /// (default: shader storage, buffer update, atomic counter, and shader-image barriers).
     pub fn barrier(&mut self, barrier: Barrier) -> &mut Self {
         self.barrier = barrier;
         self

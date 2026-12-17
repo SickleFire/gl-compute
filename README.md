@@ -8,6 +8,8 @@ A lightweight OpenGL compute shader library for Rust, built on [`glow`](https://
 - **Buffers**: typed shader storage buffers, created from a slice or uninitialized, with readback.
 - **Kernels**: compile complete GLSL compute shaders, with the workgroup size read from the linked program.
 - **Dispatch**: builder for binding buffers, setting uniforms and running workgroups.
+- **Storage images**: 2D/3D texture allocations and image-unit bindings.
+- **Atomic counters**: typed atomic counter buffer allocations and bindings.
 
 ## Requirements
 

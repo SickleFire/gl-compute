@@ -4,6 +4,7 @@ use crate::buffer::{Buffer, BufferUsage, GpuPod};
 use crate::error::Result;
 use crate::kernel::Kernel;
 use crate::Barrier;
+use crate::AtomicCounterBuffer;
 
 use std::rc::Rc;
 use std::path::Path;
@@ -15,6 +16,8 @@ pub struct DeviceCaps {
     pub max_work_group_count: [u32; 3],
     pub max_work_group_invocations: u32,
     pub max_shader_storage_buffer_bindings: u32,
+    pub max_image_units: u32,
+    pub max_atomic_counter_buffer_bindings: u32,
 }
 
 #[derive(Clone)]
@@ -62,12 +65,17 @@ impl ComputeDevice {
                 gl.get_parameter_i32(glow::MAX_COMPUTE_WORK_GROUP_INVOCATIONS) as u32;
             let max_shader_storage_buffer_bindings =
                 gl.get_parameter_i32(glow::MAX_SHADER_STORAGE_BUFFER_BINDINGS) as u32;
+            let max_image_units = gl.get_parameter_i32(glow::MAX_IMAGE_UNITS) as u32;
+            let max_atomic_counter_buffer_bindings =
+                gl.get_parameter_i32(glow::MAX_ATOMIC_COUNTER_BUFFER_BINDINGS) as u32;
 
             DeviceCaps {
                 max_work_group_size,
                 max_work_group_count,
                 max_work_group_invocations,
                 max_shader_storage_buffer_bindings,
+                max_image_units,
+                max_atomic_counter_buffer_bindings,
             }
         };
 
@@ -129,6 +137,29 @@ impl ComputeDevice {
     /// Allocates an uninitialized GPU buffer with room for `len` elements of `T`.
     pub fn buffer_uninit<T: GpuPod>(&self, len: usize, usage: BufferUsage) -> Result<Buffer<T>> {
         Buffer::uninit(self.clone(), len, usage)
+    }
+
+    pub fn create_storage_image_2d(
+        &self,
+        width: u32,
+        height: u32,
+        format: crate::ImageFormat,
+    ) -> Result<crate::StorageImage> {
+        crate::StorageImage::from_2d(self.clone(), width, height, format)
+    }
+
+    pub fn create_storage_image_3d(
+        &self,
+        width: u32,
+        height: u32,
+        depth: u32,
+        format: crate::ImageFormat,
+    ) -> Result<crate::StorageImage> {
+        crate::StorageImage::from_3d(self.clone(), width, height, depth, format)
+    }
+
+    pub fn atomic_counter_buffer(&self, len: usize) -> Result<AtomicCounterBuffer> {
+        AtomicCounterBuffer::new(self.clone(), len)
     }
 
     /// Compiles and links a GLSL compute shader source string.

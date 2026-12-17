@@ -1,7 +1,9 @@
 mod common;
 
 use common::with_device;
-use gl_compute::{BufferUsage, ComputeDevice, ComputeError, PingPong, Uniform};
+use gl_compute::{
+    BufferUsage, ComputeDevice, ComputeError, ImageAccess, ImageFormat, PingPong, Uniform,
+};
 
 const SCALE_GLSL: &str = r#"
 #version 430 core
@@ -687,6 +689,47 @@ fn check_mapped_write_then_dispatch(device: &ComputeDevice) -> Result<(), Box<dy
     Ok(())
 }
 
+fn check_storage_image_dispatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    const GLSL: &str = r#"
+#version 430 core
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(rgba32f, binding = 0) uniform image2D outputImage;
+
+void main() {
+    imageStore(outputImage, ivec2(gl_GlobalInvocationID.xy), vec4(1.0));
+}
+"#;
+    let image = device.create_storage_image_2d(8, 8, ImageFormat::Rgba32f)?;
+    let kernel = device.create_kernel_from_glsl(GLSL)?;
+    kernel
+        .dispatch()
+        .bind_image(0, &image, 0, ImageAccess::WriteOnly)
+        .run_2d(8, 8)?;
+    device.finish();
+    Ok(())
+}
+
+fn check_atomic_counter_dispatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    const GLSL: &str = r#"
+#version 430 core
+layout(local_size_x = 64) in;
+layout(binding = 0) uniform atomic_uint counter;
+
+void main() {
+    atomicCounterIncrement(counter);
+}
+"#;
+    let counters = device.atomic_counter_buffer(1)?;
+    let kernel = device.create_kernel_from_glsl(GLSL)?;
+    kernel
+        .dispatch()
+        .bind_atomic_counter(0, &counters)
+        .run_1d(64)?;
+    device.finish();
+    assert_eq!(counters.read()?, [64]);
+    Ok(())
+}
+
 macro_rules! gpu_tests {
     ($($test:ident => $check:ident),* $(,)?) => {
         $(
@@ -699,6 +742,8 @@ macro_rules! gpu_tests {
 }
 
 gpu_tests! {
+    storage_image_dispatch => check_storage_image_dispatch,
+    atomic_counter_dispatch => check_atomic_counter_dispatch,
     buffer_write_and_read_roundtrip => check_buffer_write_and_read_roundtrip,
     buffer_out_of_bounds_errors => check_buffer_out_of_bounds_errors,
     zero_length_buffer_operations => check_zero_length_buffer_operations,

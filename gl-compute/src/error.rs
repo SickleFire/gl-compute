@@ -62,4 +62,13 @@ pub enum ComputeError {
 
     #[error("uniform kernel mismatch (Uniform name: {name}")]
     UniformKernelMismatch { name: String },
+
+    #[error("storage image dimensions must be greater than zero")]
+    InvalidImageDimensions,
+
+    #[error("image binding {binding} is out of range (limit {max})")]
+    InvalidImageBinding { binding: u32, max: u32 },
+
+    #[error("atomic counter binding {binding} is out of range (limit {max})")]
+    InvalidAtomicCounterBinding { binding: u32, max: u32 },
 }
