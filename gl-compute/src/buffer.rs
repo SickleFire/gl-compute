@@ -218,6 +218,20 @@ impl<T: GpuPod> Buffer<T> {
         Ok(out)
     }
 
+    /// Queues an asynchronous readback of the entire buffer.
+    ///
+    /// The returned readback owns a snapshot, so this buffer may be reused while the
+    /// transfer is pending. Call [`crate::Readback::flush`] to submit the queued transfer,
+    /// [`crate::Readback::try_wait`] to poll it, or [`crate::Readback::wait`] to block for it.
+    pub fn read_async(&self) -> Result<crate::Readback<T>> {
+        self.read_range_async(0, self.len)
+    }
+
+    /// Queues an asynchronous readback of `len` elements starting at `offset`.
+    pub fn read_range_async(&self, offset: usize, len: usize) -> Result<crate::Readback<T>> {
+        crate::Readback::new(self, offset, len)
+    }
+
     /// Names this buffer in debug messages and tools such as RenderDoc.
     pub fn set_label(&self, label: &str) {
         let gl = &self.device.gl;

@@ -5,7 +5,7 @@ A lightweight OpenGL compute shader library for Rust, built on [`glow`](https://
 ## Features
 
 - **Compute device**: checks the context version and queries compute limits.
-- **Buffers**: typed shader storage buffers, created from a slice or uninitialized, with readback.
+- **Buffers**: typed shader storage buffers, created from a slice or uninitialized, with synchronous and asynchronous readback.
 - **Kernels**: compile complete GLSL compute shaders, with the workgroup size read from the linked program.
 - **Dispatch**: builder for binding buffers, setting uniforms and running workgroups.
 - **Storage images**: 2D/3D texture allocations and image-unit bindings.
@@ -59,6 +59,25 @@ kernel
 device.finish();
 assert_eq!(buf.read_vec()?, [2.0, 4.0, 6.0, 8.0]);
 ```
+
+For pollable readback, queue an owned snapshot and explicitly flush it before
+polling. `try_wait` returns `None` while the GPU transfer is pending; `wait`
+flushes and blocks until the data is available.
+
+```rust,ignore
+let mut readback = buf.read_async()?;
+readback.flush();
+if let Some(values) = readback.try_wait()? {
+    println!("{values:?}");
+} else {
+    let values = readback.wait()?;
+    println!("{values:?}");
+}
+```
+
+`read_range_async(offset, len)` queues only the requested elements. The
+readback owns a GPU-side snapshot, so the source buffer can be reused while
+the transfer is pending.
 
 ## Examples
 

@@ -55,3 +55,15 @@ fn mapped_roundtrip() {
         assert_eq!(&*buf.map_read().unwrap(), &[5.0, 2.0]);
     });
 }
+
+#[test]
+fn asynchronous_readback_works_on_gles() {
+    with_gles_device(|device| {
+        let buf = device
+            .buffer_from_slice(&[3.0_f32, 4.0], BufferUsage::ReadWrite)
+            .unwrap();
+        let mut readback = buf.read_async().unwrap();
+        readback.flush();
+        assert_eq!(readback.wait().unwrap(), [3.0, 4.0]);
+    });
+}
