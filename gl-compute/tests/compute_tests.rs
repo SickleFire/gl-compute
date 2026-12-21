@@ -95,7 +95,7 @@ void main() {
 const SHADER_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../shaders");
 
 fn shader_path(name: &str) -> String {
-    return format!("{SHADER_DIR}/{name}")
+    return format!("{SHADER_DIR}/{name}");
 }
 
 fn check_buffer_write_and_read_roundtrip(
@@ -154,6 +154,63 @@ fn check_buffer_out_of_bounds_errors(
         other => panic!("expected ComputeError::OutOfBounds, got {other:?}"),
     }
 
+    Ok(())
+}
+
+fn check_buffer_copy_clear_and_reset(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = device.buffer_from_slice(&[1_u32, 2, 3, 4], BufferUsage::ReadWrite)?;
+    let mut destination = device.buffer_from_slice(&[0_u32; 4], BufferUsage::ReadWrite)?;
+    destination.copy_from(&source, 1, 0, 3)?;
+    assert_eq!(destination.read_vec()?, [2, 3, 4, 0]);
+
+    destination.clear(7)?;
+    assert_eq!(destination.read_vec()?, [7; 4]);
+    destination.reset()?;
+    assert_eq!(destination.read_vec()?, [0; 4]);
+    assert!(matches!(
+        destination.copy_from(&source, 3, 0, 2),
+        Err(ComputeError::OutOfBounds { .. })
+    ));
+    Ok(())
+}
+
+fn check_indirect_dispatch_and_buffer_range(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let alignment = device.caps().shader_storage_buffer_offset_alignment as usize;
+    let element_offset = alignment / std::mem::size_of::<u32>();
+    let mut data = vec![0_u32; element_offset + 1];
+    data[element_offset] = 5;
+    let buffer = device.buffer_from_slice(&data, BufferUsage::ReadWrite)?;
+    let command = device.buffer_from_slice(&[[1_u32, 1, 1]], BufferUsage::ReadOnly)?;
+    let kernel = device.create_kernel_from_glsl(
+        "#version 430 core
+        layout(local_size_x = 1) in;
+        layout(std430, binding = 0) buffer Data { uint value[]; };
+        void main() { value[0] += 3; }",
+    )?;
+
+    kernel
+        .dispatch()
+        .bind_buffer_range(0, &buffer, element_offset, 1)
+        .run_indirect(&command, 0)?;
+    assert_eq!(buffer.read_range(element_offset, 1)?, [8]);
+
+    let misaligned =
+        device.buffer_from_slice(&vec![0_u8; alignment + 2], BufferUsage::ReadWrite)?;
+    assert!(matches!(
+        kernel
+            .dispatch()
+            .bind_buffer_range(0, &misaligned, alignment + 1, 1)
+            .run_groups(1, 1, 1),
+        Err(ComputeError::BufferRangeMisaligned { .. })
+    ));
+    assert!(matches!(
+        kernel.dispatch().run_indirect(&command, 4),
+        Err(ComputeError::OutOfBounds { .. })
+    ));
     Ok(())
 }
 
@@ -629,9 +686,7 @@ fn check_missing_file_returns_io_error(
     Ok(())
 }
 
-fn check_loads_valid_comp_file(
-    device: &ComputeDevice,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn check_loads_valid_comp_file(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     device.create_kernel_from_file(shader_path("double.comp"))?;
     Ok(())
 }
@@ -682,7 +737,9 @@ fn check_mapped_zero_length(device: &ComputeDevice) -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-fn check_mapped_write_then_dispatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+fn check_mapped_write_then_dispatch(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
     const N: usize = 300;
     let mut buf = device.buffer_uninit::<f32>(N, BufferUsage::ReadWrite)?;
     {
@@ -728,6 +785,42 @@ void main() {
     Ok(())
 }
 
+fn check_storage_image_transfer_and_reset(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = device.create_storage_image_2d(2, 1, ImageFormat::Rgba8)?;
+    let destination = device.create_storage_image_2d(2, 1, ImageFormat::Rgba8)?;
+    let pixels = [1_u8, 2, 3, 4, 5, 6, 7, 8];
+    source.upload(&pixels)?;
+    destination.copy_from(&source)?;
+    assert_eq!(destination.download()?, pixels);
+    destination.clear(&[9, 10, 11, 12])?;
+    assert_eq!(destination.download()?, [9, 10, 11, 12, 9, 10, 11, 12]);
+    destination.reset()?;
+    assert_eq!(destination.download()?, [0; 8]);
+    assert!(matches!(
+        source.upload(&[1, 2]),
+        Err(ComputeError::ImageDataSizeMismatch { .. })
+    ));
+
+    for (format, pixel) in [
+        (ImageFormat::R32ui, vec![1, 0, 0, 0]),
+        (ImageFormat::Rgba32f, vec![0; 16]),
+        (ImageFormat::Rgba32i, vec![2; 16]),
+        (ImageFormat::Rgba32ui, vec![3; 16]),
+    ] {
+        let image = device.create_storage_image_2d(1, 1, format)?;
+        image.upload(&pixel)?;
+        assert_eq!(image.download()?, pixel);
+    }
+
+    let volume = device.create_storage_image_3d(1, 1, 2, ImageFormat::Rgba8)?;
+    let volume_pixels = [11_u8, 12, 13, 14, 21, 22, 23, 24];
+    volume.upload(&volume_pixels)?;
+    assert_eq!(volume.download()?, volume_pixels);
+    Ok(())
+}
+
 fn check_atomic_counter_dispatch(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     const GLSL: &str = r#"
 #version 430 core
@@ -738,7 +831,7 @@ void main() {
     atomicCounterIncrement(counter);
 }
 "#;
-    let counters = device.atomic_counter_buffer(1)?;
+    let mut counters = device.atomic_counter_buffer(1)?;
     let kernel = device.create_kernel_from_glsl(GLSL)?;
     kernel
         .dispatch()
@@ -746,6 +839,10 @@ void main() {
         .run_1d(64)?;
     device.finish()?;
     assert_eq!(counters.read()?, [64]);
+    counters.clear(5)?;
+    assert_eq!(counters.read()?, [5]);
+    counters.reset()?;
+    assert_eq!(counters.read()?, [0]);
     Ok(())
 }
 
@@ -762,8 +859,11 @@ macro_rules! gpu_tests {
 
 gpu_tests! {
     storage_image_dispatch => check_storage_image_dispatch,
+    storage_image_transfer_and_reset => check_storage_image_transfer_and_reset,
     atomic_counter_dispatch => check_atomic_counter_dispatch,
     buffer_write_and_read_roundtrip => check_buffer_write_and_read_roundtrip,
+    buffer_copy_clear_and_reset => check_buffer_copy_clear_and_reset,
+    indirect_dispatch_and_buffer_range => check_indirect_dispatch_and_buffer_range,
     buffer_out_of_bounds_errors => check_buffer_out_of_bounds_errors,
     zero_length_buffer_operations => check_zero_length_buffer_operations,
     non_multiple_of_256_dispatch => check_non_multiple_of_256_dispatch,

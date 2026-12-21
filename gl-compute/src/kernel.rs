@@ -24,6 +24,7 @@ bitflags! {
         const SHADER_STORAGE = glow::SHADER_STORAGE_BARRIER_BIT;
         const UNIFORM = glow::UNIFORM_BARRIER_BIT;
         const BUFFER_UPDATE = glow::BUFFER_UPDATE_BARRIER_BIT;
+        const COMMAND = glow::COMMAND_BARRIER_BIT;
         const ATOMIC_COUNTER = glow::ATOMIC_COUNTER_BARRIER_BIT;
         const TEXTURE_FETCH = glow::TEXTURE_FETCH_BARRIER_BIT;
         const SHADER_IMAGE = glow::SHADER_IMAGE_ACCESS_BARRIER_BIT;
@@ -308,7 +309,8 @@ impl Kernel {
                 | Barrier::BUFFER_UPDATE
                 | Barrier::ATOMIC_COUNTER
                 | Barrier::SHADER_IMAGE
-                | Barrier::TEXTURE_FETCH,
+                | Barrier::TEXTURE_FETCH
+                | Barrier::COMMAND,
             error: None,
         }
     }
@@ -530,6 +532,85 @@ impl<'a> DispatchBuilder<'a> {
         self
     }
 
+    /// Binds a subrange of a storage buffer. Offsets and lengths are measured
+    /// in elements; the offset must satisfy the device's SSBO alignment limit.
+    pub fn bind_buffer_range<T: GpuPod>(
+        &mut self,
+        binding: u32,
+        buffer: &Buffer<T>,
+        offset: usize,
+        len: usize,
+    ) -> &mut Self {
+        if self.error.is_some() {
+            return self;
+        }
+        if !Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl) {
+            self.record(ComputeError::DeviceMismatch);
+            return self;
+        }
+        let max = self.kernel.device.caps.max_shader_storage_buffer_bindings;
+        if binding >= max {
+            self.record(ComputeError::InvalidBinding { binding, max });
+            return self;
+        }
+        if len == 0 {
+            self.record(ComputeError::InvalidBufferRange);
+            return self;
+        }
+        if offset.checked_add(len).is_none_or(|end| end > buffer.len) {
+            self.record(ComputeError::OutOfBounds {
+                offset,
+                len,
+                capacity: buffer.len,
+            });
+            return self;
+        }
+        let byte_offset = match crate::buffer::gl_size::<T>(offset) {
+            Ok(value) => value,
+            Err(error) => {
+                self.record(error);
+                return self;
+            }
+        };
+        let byte_size = match crate::buffer::gl_size::<T>(len) {
+            Ok(value) => value,
+            Err(error) => {
+                self.record(error);
+                return self;
+            }
+        };
+        let alignment = self
+            .kernel
+            .device
+            .caps
+            .shader_storage_buffer_offset_alignment as usize;
+        if alignment != 0 && byte_offset as usize % alignment != 0 {
+            self.record(ComputeError::BufferRangeMisaligned {
+                offset: byte_offset as usize,
+                alignment,
+            });
+            return self;
+        }
+        let max_size = self.kernel.device.caps.max_shader_storage_block_size;
+        if byte_size as u64 > max_size {
+            self.record(ComputeError::BufferRangeTooLarge {
+                size: byte_size as usize,
+                max: max_size,
+            });
+            return self;
+        }
+        unsafe {
+            self.kernel.device.gl.bind_buffer_range(
+                glow::SHADER_STORAGE_BUFFER,
+                binding,
+                Some(buffer.id),
+                byte_offset,
+                byte_size,
+            );
+        }
+        self
+    }
+
     pub fn bind_image(
         &mut self,
         binding: u32,
@@ -677,11 +758,63 @@ impl<'a> DispatchBuilder<'a> {
         self
     }
 
-    /// Overrides the memory barrier issued after `glDispatchCompute`
-    /// (default: shader storage, buffer update, atomic counter, and shader-image barriers).
+    /// Overrides the memory barrier issued after a dispatch. By default, the
+    /// builder includes shader storage, buffer update, atomic counter, shader
+    /// image, texture fetch, and indirect-command barriers.
     pub fn barrier(&mut self, barrier: Barrier) -> &mut Self {
         self.barrier = barrier;
         self
+    }
+
+    /// Dispatches using a three-`u32` indirect command stored in `commands`.
+    ///
+    /// `offset` is a byte offset and must be 4-byte aligned. If a preceding
+    /// shader wrote the command, issue `Barrier::COMMAND` before this dispatch.
+    pub fn run_indirect<T: GpuPod>(&mut self, commands: &Buffer<T>, offset: usize) -> Result<()> {
+        self.return_config_error()?;
+        if !Rc::ptr_eq(&commands.device.gl, &self.kernel.device.gl) {
+            return Err(ComputeError::DeviceMismatch);
+        }
+        if offset % 4 != 0 {
+            return Err(ComputeError::BufferRangeMisaligned {
+                offset,
+                alignment: 4,
+            });
+        }
+        let command_size = 3 * std::mem::size_of::<u32>();
+        if offset
+            .checked_add(command_size)
+            .is_none_or(|end| end > commands.byte_len())
+        {
+            return Err(ComputeError::OutOfBounds {
+                offset,
+                len: command_size,
+                capacity: commands.byte_len(),
+            });
+        }
+        let offset = i32::try_from(offset).map_err(|_| ComputeError::BufferTooLarge)?;
+        validate_local_invocations(
+            self.kernel.local_size,
+            self.kernel.device.caps().max_work_group_invocations,
+        )?;
+
+        self.kernel.device.drain_gl_errors()?;
+        self.use_kernel_program();
+        let gl = &self.kernel.device.gl;
+        unsafe {
+            gl.bind_buffer(glow::DISPATCH_INDIRECT_BUFFER, Some(commands.id));
+            gl.dispatch_compute_indirect(offset);
+            if !self.barrier.is_empty() {
+                gl.memory_barrier(self.barrier.bits());
+            }
+            let error = gl.get_error();
+            gl.bind_buffer(glow::DISPATCH_INDIRECT_BUFFER, None);
+            gl.use_program(None);
+            if error != glow::NO_ERROR {
+                return Err(self.kernel.device.gl_error(error));
+            }
+        }
+        Ok(())
     }
 
     /// Dispatches `(groups_x, groups_y, groups_z)` workgroups.

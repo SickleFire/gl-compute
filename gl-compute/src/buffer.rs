@@ -63,16 +63,65 @@ impl<T: GpuPod> Buffer<T> {
         self.len.saturating_mul(std::mem::size_of::<T>())
     }
 
+    /// Replaces every element with `value`.
+    pub fn clear(&mut self, value: T) -> Result<()> {
+        self.write(0, &vec![value; self.len])
+    }
+
+    /// Replaces every element with its zero value.
+    pub fn reset(&mut self) -> Result<()> {
+        self.clear(T::zeroed())
+    }
+
+    /// Copies `len` elements from `source` into this buffer.
+    ///
+    /// Offsets and `len` are measured in elements. The buffers must belong to
+    /// the same device, and both ranges must be in bounds.
+    pub fn copy_from(
+        &mut self,
+        source: &Buffer<T>,
+        source_offset: usize,
+        destination_offset: usize,
+        len: usize,
+    ) -> Result<()> {
+        if !std::rc::Rc::ptr_eq(&self.device.gl, &source.device.gl) {
+            return Err(ComputeError::DeviceMismatch);
+        }
+        validate_range(source_offset, len, source.len)?;
+        validate_range(destination_offset, len, self.len)?;
+        if len == 0 {
+            return Ok(());
+        }
+
+        let source_byte_offset = gl_size::<T>(source_offset)?;
+        let destination_byte_offset = gl_size::<T>(destination_offset)?;
+        let byte_len = gl_size::<T>(len)?;
+        self.device.drain_gl_errors()?;
+        let gl = &self.device.gl;
+        unsafe {
+            gl.memory_barrier(glow::BUFFER_UPDATE_BARRIER_BIT);
+            gl.bind_buffer(glow::COPY_READ_BUFFER, Some(source.id));
+            gl.bind_buffer(glow::COPY_WRITE_BUFFER, Some(self.id));
+            gl.copy_buffer_sub_data(
+                glow::COPY_READ_BUFFER,
+                glow::COPY_WRITE_BUFFER,
+                source_byte_offset,
+                destination_byte_offset,
+                byte_len,
+            );
+            let error = gl.get_error();
+            gl.bind_buffer(glow::COPY_READ_BUFFER, None);
+            gl.bind_buffer(glow::COPY_WRITE_BUFFER, None);
+            if error != glow::NO_ERROR {
+                return Err(self.device.gl_error(error));
+            }
+        }
+        Ok(())
+    }
+
     /// Writes `data` starting at element `offset` (not byte offset).
     pub fn write(&mut self, offset: usize, data: &[T]) -> Result<()> {
-        let end = offset.saturating_add(data.len());
-        if end > self.len {
-            return Err(ComputeError::OutOfBounds {
-                offset,
-                len: data.len(),
-                capacity: self.len,
-            });
-        }
+        validate_range(offset, data.len(), self.len)?;
 
         if data.is_empty() {
             return Ok(());
@@ -252,6 +301,17 @@ impl<T: GpuPod> Buffer<T> {
         crate::mapped::unmap(self);
         Ok(())
     }
+}
+
+fn validate_range(offset: usize, len: usize, capacity: usize) -> Result<()> {
+    if offset.checked_add(len).is_none_or(|end| end > capacity) {
+        return Err(ComputeError::OutOfBounds {
+            offset,
+            len,
+            capacity,
+        });
+    }
+    Ok(())
 }
 
 impl<T: GpuPod> Drop for Buffer<T> {

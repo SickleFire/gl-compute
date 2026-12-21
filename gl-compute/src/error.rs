@@ -65,6 +65,15 @@ pub enum ComputeError {
     #[error("buffer is not the same length (front: {front}, back: {back})")]
     BufferLengthMismatch { front: usize, back: usize },
 
+    #[error("buffer range offset is not aligned (offset: {offset}, alignment: {alignment})")]
+    BufferRangeMisaligned { offset: usize, alignment: usize },
+
+    #[error("buffer range must have a nonzero size")]
+    InvalidBufferRange,
+
+    #[error("buffer range size {size} exceeds the maximum shader-storage block size {max}")]
+    BufferRangeTooLarge { size: usize, max: u64 },
+
     #[error("buffer usage invalid (must be {usage})")]
     BufferInvalidUsage { usage: String },
 
@@ -86,6 +95,12 @@ pub enum ComputeError {
 
     #[error("storage image dimensions must be greater than zero")]
     InvalidImageDimensions,
+
+    #[error("image data size mismatch: expected {expected} bytes, got {actual}")]
+    ImageDataSizeMismatch { expected: usize, actual: usize },
+
+    #[error("storage images must have matching formats and dimensions")]
+    ImageMismatch,
 
     #[error("image binding {binding} is out of range (limit {max})")]
     InvalidImageBinding { binding: u32, max: u32 },

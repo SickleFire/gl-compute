@@ -1,7 +1,7 @@
 mod common;
 
 use common::with_gles_device;
-use gl_compute::BufferUsage;
+use gl_compute::{BufferUsage, ImageFormat};
 
 const DOUBLE_BODY: &str = r#"
 layout(local_size_x = 64) in;
@@ -65,5 +65,20 @@ fn asynchronous_readback_works_on_gles() {
         let mut readback = buf.read_async().unwrap();
         readback.flush().unwrap();
         assert_eq!(readback.wait().unwrap(), [3.0, 4.0]);
+    });
+}
+
+#[test]
+fn storage_image_transfer_works_on_gles() {
+    with_gles_device(|device| {
+        let source = device
+            .create_storage_image_2d(1, 1, ImageFormat::Rgba8)
+            .unwrap();
+        let destination = device
+            .create_storage_image_2d(1, 1, ImageFormat::Rgba8)
+            .unwrap();
+        source.upload(&[1, 2, 3, 4]).unwrap();
+        destination.copy_from(&source).unwrap();
+        assert_eq!(destination.download().unwrap(), [1, 2, 3, 4]);
     });
 }

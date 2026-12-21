@@ -20,6 +20,8 @@ pub struct DeviceCaps {
     pub max_work_group_count: [u32; 3],
     pub max_work_group_invocations: u32,
     pub max_shader_storage_buffer_bindings: u32,
+    pub max_shader_storage_block_size: u64,
+    pub shader_storage_buffer_offset_alignment: u32,
     pub max_image_units: u32,
     pub max_atomic_counter_buffer_bindings: u32,
 }
@@ -84,6 +86,10 @@ impl ComputeDevice {
                 gl.get_parameter_i32(glow::MAX_COMPUTE_WORK_GROUP_INVOCATIONS) as u32;
             let max_shader_storage_buffer_bindings =
                 gl.get_parameter_i32(glow::MAX_SHADER_STORAGE_BUFFER_BINDINGS) as u32;
+            let max_shader_storage_block_size =
+                gl.get_parameter_i64(glow::MAX_SHADER_STORAGE_BLOCK_SIZE) as u64;
+            let shader_storage_buffer_offset_alignment =
+                gl.get_parameter_i32(glow::SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT) as u32;
             let max_image_units = gl.get_parameter_i32(glow::MAX_IMAGE_UNITS) as u32;
             let max_atomic_counter_buffer_bindings =
                 gl.get_parameter_i32(glow::MAX_ATOMIC_COUNTER_BUFFER_BINDINGS) as u32;
@@ -97,6 +103,8 @@ impl ComputeDevice {
                 max_work_group_count,
                 max_work_group_invocations,
                 max_shader_storage_buffer_bindings,
+                max_shader_storage_block_size,
+                shader_storage_buffer_offset_alignment,
                 max_image_units,
                 max_atomic_counter_buffer_bindings,
             }

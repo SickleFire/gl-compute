@@ -81,7 +81,11 @@ impl AtomicCounterBuffer {
     }
 
     pub fn reset(&mut self) -> Result<()> {
-        self.write(&vec![0u32; self.len])
+        self.clear(0)
+    }
+
+    pub fn clear(&mut self, value: u32) -> Result<()> {
+        self.write(&vec![value; self.len])
     }
 
     pub fn write(&mut self, values: &[u32]) -> Result<()> {

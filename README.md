@@ -5,10 +5,10 @@ A lightweight OpenGL compute shader library for Rust, built on [`glow`](https://
 ## Features
 
 - **Compute device**: checks the context version and queries compute limits.
-- **Buffers**: typed shader storage buffers, created from a slice or uninitialized, with synchronous and asynchronous readback.
+- **Buffers**: typed shader storage buffers, created from a slice or uninitialized, with readback, range binding, GPU copies, and clear/reset operations.
 - **Kernels**: compile complete GLSL compute shaders, with the workgroup size read from the linked program.
-- **Dispatch**: builder for binding buffers, setting uniforms and running workgroups.
-- **Storage images**: 2D/3D texture allocations and image-unit bindings.
+- **Dispatch**: builder for binding buffers, setting uniforms, and running workgroups directly or through indirect commands.
+- **Storage images**: 2D/3D texture allocations, image-unit bindings, upload/download, copies, and clear/reset operations.
 - **Atomic counters**: typed atomic counter buffer allocations and bindings.
 
 ## Requirements
@@ -89,6 +89,26 @@ if let Some(values) = readback.try_wait()? {
 `read_range_async(offset, len)` queues only the requested elements. The
 readback owns a GPU-side snapshot, so the source buffer can be reused while
 the transfer is pending.
+
+Buffers can be copied without a CPU round trip, cleared, or reset to zero.
+`copy_from` offsets and lengths are in elements. `bind_buffer_range` uses
+element offsets and lengths too, and validates both the storage-buffer offset
+alignment and the maximum block size. For indirect dispatch, store the
+three workgroup counts in a buffer:
+
+```rust,ignore
+let command = device.buffer_from_slice(&[[4u32, 1, 1]], BufferUsage::ReadOnly)?;
+kernel.dispatch().run_indirect(&command, 0)?;
+```
+
+If a compute shader writes the indirect command, issue
+`device.memory_barrier(Barrier::COMMAND)` before calling `run_indirect`.
+
+Storage images support full-image `upload` and `download` as tightly packed,
+native-endian pixel bytes. `ImageFormat` determines each pixel's layout;
+`clear` accepts one pixel's bytes and `reset` clears to zero. Image copies
+validate matching formats and dimensions and are portable to GLES 3.1, though
+they currently pass through CPU readback.
 
 ## Examples
 
