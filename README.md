@@ -33,7 +33,7 @@ and must not be used. Create a new context and device and recreate those resourc
 
 ```toml
 [dependencies]
-gl-compute = { path = "gl-compute" }
+gl-compute = "0.3"
 ```
 
 ## Usage
@@ -65,15 +65,16 @@ let kernel = device.create_kernel_from_glsl(DOUBLE)?;
 kernel
     .dispatch()
     .bind_buffer(0, &buf)
-    .set_uniform("len", 4u32)?
-    .run_1d(4)?; // element count
+    .set_uniform("len", 4u32)
+    .run_1d(4)?; // element count, not workgroup count
 
 device.finish()?;
 assert_eq!(buf.read_vec()?, [2.0, 4.0, 6.0, 8.0]);
 ```
 
 Uniform arrays, `std140` uniform blocks, and compile-time shader definitions can
-be used together. Buffer element types should match the GLSL block layout:
+be used together. Buffer element types should match the GLSL block layout.
+For example, `vec4` uses a 16-byte Rust element:
 
 ```rust,ignore
 use gl_compute::{BufferUsage, ShaderSource};
@@ -158,9 +159,12 @@ Complete programs, including context setup, are in `examples/`:
 ```bash
 cargo run --example saxpy    # y = alpha * x + y over 10,000 elements
 cargo run --example grid_2d  # 2D dispatch over a 300x200 grid
+cargo run --example matrix   # CPU/GPU matrix multiplication comparison
+cargo run --example reduction # parallel sum reduction
+cargo run --example ping_pong # two-buffer ping-pong dispatch
 ```
 
-Both compare the GPU output against a CPU reference.
+The examples build with the crate and compare GPU output against a CPU reference where applicable.
 
 ## Roadmap
 
