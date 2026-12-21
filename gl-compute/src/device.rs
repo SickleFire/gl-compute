@@ -5,6 +5,7 @@ use crate::error::Result;
 use crate::kernel::Kernel;
 use crate::Barrier;
 use crate::AtomicCounterBuffer;
+use crate::ComputeError;
 
 use std::rc::Rc;
 use std::path::Path;
@@ -28,6 +29,15 @@ pub struct ComputeDevice {
 }
 
 impl ComputeDevice {
+    /// Creates a device from an existing `glow::Context` and queries its limits.
+    ///
+    /// # Safety
+    /// The context must be current on this thread and remain current while this
+    /// device or any resource created from it is used.
+    pub unsafe fn from_context(context: glow::Context) -> Result<Self> {
+        Self::new(context)
+    }
+
     /// Creates a `ComputeDevice` from an active `glow::Context` and queries limits.
     fn new(gl: glow::Context) -> Result<Self> {
         let ver = gl.version();
@@ -100,24 +110,33 @@ impl ComputeDevice {
         Self::new(context)
     }
 
-    /// Sends GL debug messages to `callback`. Returns `false` if unsupported,
-    /// or if the device was already cloned or has live buffers or kernels.
-    pub fn set_debug_callback<F>(&mut self, callback: F) -> bool
+    /// Sends GL debug messages to `callback`.
+    ///
+    /// Returns an error if debug output is unsupported or the device has clones
+    /// or live resources, or if OpenGL rejects the setup.
+    pub fn set_debug_callback<F>(&mut self, callback: F) -> Result<()>
     where
         F: Fn(u32, u32, u32, u32, &str) + Send + Sync + 'static,
     {
         let Some(gl) = Rc::get_mut(&mut self.gl) else {
-            return false;
+            return Err(ComputeError::DebugCallbackRequiresUniqueDevice);
         };
         if !gl.supports_debug() {
-            return false;
+            return Err(ComputeError::DebugOutputUnsupported);
         }
+        crate::buffer::drain_gl_errors(gl);
         unsafe {
             gl.enable(glow::DEBUG_OUTPUT);
             gl.enable(glow::DEBUG_OUTPUT_SYNCHRONOUS);
             gl.debug_message_callback(callback);
         }
-        true
+        let error = unsafe { gl.get_error() };
+        if error != glow::NO_ERROR {
+            return Err(ComputeError::GlError(format!(
+                "failed to enable GL debug output (error {error:#x})"
+            )));
+        }
+        Ok(())
     }
 
     /// Returns queried OpenGL compute capability limits.
@@ -232,4 +251,26 @@ impl ComputeDevice {
             self.gl.finish();
         }
     }
+}
+
+pub(crate) fn set_object_label(
+    gl: &glow::Context,
+    identifier: u32,
+    object: u32,
+    label: &str,
+) -> Result<()> {
+    if !gl.supports_debug() {
+        return Err(ComputeError::DebugOutputUnsupported);
+    }
+    crate::buffer::drain_gl_errors(gl);
+    unsafe {
+        gl.object_label(identifier, object, Some(label));
+        let error = gl.get_error();
+        if error != glow::NO_ERROR {
+            return Err(ComputeError::GlError(format!(
+                "failed to label GL object (error {error:#x})"
+            )));
+        }
+    }
+    Ok(())
 }

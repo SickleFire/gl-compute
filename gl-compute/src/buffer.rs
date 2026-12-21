@@ -233,11 +233,14 @@ impl<T: GpuPod> Buffer<T> {
     }
 
     /// Names this buffer in debug messages and tools such as RenderDoc.
-    pub fn set_label(&self, label: &str) {
-        let gl = &self.device.gl;
-        if gl.supports_debug() {
-            unsafe { gl.object_label(glow::BUFFER, self.id.0.get(), Some(label)) }
-        }
+    /// Returns an error if debug labeling is unsupported or the GL call fails.
+    pub fn set_label(&self, label: &str) -> Result<()> {
+        crate::device::set_object_label(
+            &self.device.gl,
+            glow::BUFFER,
+            self.id.0.get(),
+            label,
+        )
     }
 
     /// Copies `out.len()` elements starting at element `offset` into `out`.

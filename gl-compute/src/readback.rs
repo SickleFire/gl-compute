@@ -108,7 +108,9 @@ impl<T: GpuPod> Readback<T> {
                 self.read_staging()?;
             }
         }
-        Ok(self.result.as_deref().expect("completed readback has data"))
+        self.result
+            .as_deref()
+            .ok_or_else(|| ComputeError::GlError("completed readback has no data".to_owned()))
     }
 
     fn poll(&self, timeout_ns: i32) -> Result<bool> {

@@ -71,4 +71,10 @@ pub enum ComputeError {
 
     #[error("atomic counter binding {binding} is out of range (limit {max})")]
     InvalidAtomicCounterBinding { binding: u32, max: u32 },
+
+    #[error("GL debug output and object labels are unsupported by this context")]
+    DebugOutputUnsupported,
+
+    #[error("setting a debug callback requires a device with no clones or live resources")]
+    DebugCallbackRequiresUniqueDevice,
 }

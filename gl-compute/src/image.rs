@@ -139,11 +139,14 @@ impl StorageImage {
     pub fn depth(&self) -> u32 { self.depth }
     pub fn format(&self) -> ImageFormat { self.format }
 
-    pub fn set_label(&self, label: &str) {
-        let gl = &self.device.gl;
-        if gl.supports_debug() {
-            unsafe { gl.object_label(glow::TEXTURE, self.id.0.get(), Some(label)) }
-        }
+    /// Returns an error if debug labeling is unsupported or the GL call fails.
+    pub fn set_label(&self, label: &str) -> Result<()> {
+        crate::device::set_object_label(
+            &self.device.gl,
+            glow::TEXTURE,
+            self.id.0.get(),
+            label,
+        )
     }
 }
 
