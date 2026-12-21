@@ -15,6 +15,7 @@ All notable changes to this project are documented in this file.
 
 - Moved windowing and context-creation dependencies to development-only dependencies.
 - Made debug callback and object-label operations return descriptive errors instead of silent status results.
+- Documented context-thread confinement and resource lifetime, report context loss explicitly, and made synchronization calls fallible.
 
 ## 0.3.0 - 2026-12-17
 

@@ -32,7 +32,7 @@ fn asynchronous_readback_is_a_snapshot_and_can_be_polled() {
         let mut readback = buf.read_range_async(1, 2).unwrap();
         buf.write(0, &[9.0]).unwrap();
 
-        readback.flush();
+        readback.flush().unwrap();
         let data = match readback.try_wait().unwrap() {
             Some(data) => data.to_vec(),
             None => readback.wait().unwrap().to_vec(),

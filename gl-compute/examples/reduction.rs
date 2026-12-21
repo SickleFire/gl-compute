@@ -139,7 +139,7 @@ fn run_reduction(device: &ComputeDevice) -> Result<()> {
     let expected_sum: f32 = input.iter().sum();
 
     let src_buf = device.buffer_from_slice(&input, BufferUsage::ReadOnly)?;
-    
+
     // Number of workgroups
     let num_groups = (N as u32).div_ceil(LOCAL_SIZE_X);
     let intermediate_buf = device.buffer_uninit::<f32>(num_groups as usize, BufferUsage::ReadWrite)?;
@@ -154,7 +154,7 @@ fn run_reduction(device: &ComputeDevice) -> Result<()> {
         .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
 
-    device.finish();
+    device.finish()?;
     let partial_sums = intermediate_buf.read_vec()?;
     let gpu_sum: f32 = partial_sums.iter().sum();
 

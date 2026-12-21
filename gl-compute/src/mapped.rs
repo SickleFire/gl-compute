@@ -26,19 +26,22 @@ pub(crate) fn map_range<T: GpuPod>(
     let byte_len = gl_size::<T>(len)?;
     let gl = &buffer.device.gl;
 
+    buffer.device.drain_gl_errors()?;
     unsafe {
-        while gl.get_error() != glow::NO_ERROR {}
-
         gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(buffer.id));
         let ptr = gl.map_buffer_range(glow::SHADER_STORAGE_BUFFER, byte_offset, byte_len, access);
         let error = gl.get_error();
         gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, None);
 
+        if error == glow::CONTEXT_LOST {
+            return Err(buffer.device.gl_error(error));
+        }
         match NonNull::new(ptr.cast::<T>()) {
             Some(p) => {
                 debug_assert_eq!(p.as_ptr() as usize % std::mem::align_of::<T>(), 0);
                 Ok(Some(p))
             }
+            None if error != glow::NO_ERROR => Err(buffer.device.gl_error(error)),
             None => Err(ComputeError::MapFailed(error)),
         }
     }
@@ -53,19 +56,22 @@ fn map<T: GpuPod>(buffer: &Buffer<T>, access: u32) -> Result<Option<NonNull<T>>>
     let size = gl_size::<T>(buffer.len)?;
     let gl = &buffer.device.gl;
 
+    buffer.device.drain_gl_errors()?;
     unsafe {
-        while gl.get_error() != glow::NO_ERROR {}
-
         gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(buffer.id));
         let ptr = gl.map_buffer_range(glow::SHADER_STORAGE_BUFFER, 0, size, access);
         let error = gl.get_error();
         gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, None);
 
+        if error == glow::CONTEXT_LOST {
+            return Err(buffer.device.gl_error(error));
+        }
         match NonNull::new(ptr.cast::<T>()) {
             Some(p) => {
                 debug_assert_eq!(p.as_ptr() as usize % std::mem::align_of::<T>(), 0);
                 Ok(Some(p))
             }
+            None if error != glow::NO_ERROR => Err(buffer.device.gl_error(error)),
             None => Err(ComputeError::MapFailed(error)),
         }
     }
@@ -74,6 +80,9 @@ fn map<T: GpuPod>(buffer: &Buffer<T>, access: u32) -> Result<Option<NonNull<T>>>
 /// Rebinds before unmapping, because other buffer methods unbind
 /// `SHADER_STORAGE_BUFFER` when they finish.
 pub(crate) fn unmap<T: GpuPod>(buffer: &Buffer<T>) {
+    if buffer.device.context_lost.get() {
+        return;
+    }
     let gl = &buffer.device.gl;
     unsafe {
         gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(buffer.id));

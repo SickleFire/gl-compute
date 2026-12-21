@@ -17,6 +17,17 @@ A lightweight OpenGL compute shader library for Rust, built on [`glow`](https://
 - A native (non-WebAssembly) target.
 - An OpenGL context that you create (for example with `glutin`) and keep current on the thread using the library. It must outlive the device and everything created from it.
 
+## Context and thread lifetime
+
+`ComputeDevice` and all resources created from it are confined to the thread
+where the context is made current; they are neither `Send` nor `Sync`. Keep
+that context current for every library operation and while dropping resources,
+including buffers, images, kernels, and readbacks. No library operation,
+including resource destruction, is supported while the context is not current.
+If OpenGL reports `GL_CONTEXT_LOST`, fallible operations return
+`ComputeError::ContextLost`; resources belonging to that context are then stale
+and must not be used. Create a new context and device and recreate those resources.
+
 ## Installation
 
 ```toml
@@ -56,7 +67,7 @@ kernel
     .set_uniform("len", 4u32)?
     .run_1d(4)?; // element count
 
-device.finish();
+device.finish()?;
 assert_eq!(buf.read_vec()?, [2.0, 4.0, 6.0, 8.0]);
 ```
 
@@ -66,7 +77,7 @@ flushes and blocks until the data is available.
 
 ```rust,ignore
 let mut readback = buf.read_async()?;
-readback.flush();
+readback.flush()?;
 if let Some(values) = readback.try_wait()? {
     println!("{values:?}");
 } else {

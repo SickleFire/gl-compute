@@ -139,7 +139,7 @@ fn run_saxpy(device: &ComputeDevice) -> Result<()> {
         .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
 
-    device.finish();
+    device.finish()?;
     let actual_y = buf_y.read_vec()?;
 
     let max_diff = actual_y

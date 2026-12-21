@@ -41,6 +41,9 @@ impl ImageAccess {
     }
 }
 
+/// A GPU storage image owned by its [`ComputeDevice`](crate::ComputeDevice).
+///
+/// Its context must be current during all operations and when the image is dropped.
 pub struct StorageImage {
     pub(crate) device: ComputeDevice,
     pub(crate) id: glow::Texture,
@@ -63,9 +66,16 @@ impl StorageImage {
         let width_i32 = i32::try_from(width).map_err(|_| ComputeError::BufferTooLarge)?;
         let height_i32 = i32::try_from(height).map_err(|_| ComputeError::BufferTooLarge)?;
         let gl = &device.gl;
+        device.drain_gl_errors()?;
         let id;
         unsafe {
-            id = gl.create_texture().map_err(ComputeError::GlError)?;
+            id = match gl.create_texture() {
+                Ok(id) => id,
+                Err(error) => {
+                    device.drain_gl_errors()?;
+                    return Err(ComputeError::GlError(error));
+                }
+            };
             gl.bind_texture(glow::TEXTURE_2D, Some(id));
             gl.tex_storage_2d(
                 glow::TEXTURE_2D,
@@ -77,6 +87,9 @@ impl StorageImage {
             let error = gl.get_error();
             gl.bind_texture(glow::TEXTURE_2D, None);
             if error != glow::NO_ERROR {
+                if error == glow::CONTEXT_LOST {
+                    return Err(device.gl_error(error));
+                }
                 gl.delete_texture(id);
                 return Err(ComputeError::AllocationFailed(error));
             }
@@ -105,9 +118,16 @@ impl StorageImage {
         let height_i32 = i32::try_from(height).map_err(|_| ComputeError::BufferTooLarge)?;
         let depth_i32 = i32::try_from(depth).map_err(|_| ComputeError::BufferTooLarge)?;
         let gl = &device.gl;
+        device.drain_gl_errors()?;
         let id;
         unsafe {
-            id = gl.create_texture().map_err(ComputeError::GlError)?;
+            id = match gl.create_texture() {
+                Ok(id) => id,
+                Err(error) => {
+                    device.drain_gl_errors()?;
+                    return Err(ComputeError::GlError(error));
+                }
+            };
             gl.bind_texture(glow::TEXTURE_3D, Some(id));
             gl.tex_storage_3d(
                 glow::TEXTURE_3D,
@@ -120,6 +140,9 @@ impl StorageImage {
             let error = gl.get_error();
             gl.bind_texture(glow::TEXTURE_3D, None);
             if error != glow::NO_ERROR {
+                if error == glow::CONTEXT_LOST {
+                    return Err(device.gl_error(error));
+                }
                 gl.delete_texture(id);
                 return Err(ComputeError::AllocationFailed(error));
             }
@@ -134,24 +157,29 @@ impl StorageImage {
         })
     }
 
-    pub fn width(&self) -> u32 { self.width }
-    pub fn height(&self) -> u32 { self.height }
-    pub fn depth(&self) -> u32 { self.depth }
-    pub fn format(&self) -> ImageFormat { self.format }
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+    pub fn depth(&self) -> u32 {
+        self.depth
+    }
+    pub fn format(&self) -> ImageFormat {
+        self.format
+    }
 
     /// Returns an error if debug labeling is unsupported or the GL call fails.
     pub fn set_label(&self, label: &str) -> Result<()> {
-        crate::device::set_object_label(
-            &self.device.gl,
-            glow::TEXTURE,
-            self.id.0.get(),
-            label,
-        )
+        crate::device::set_object_label(&self.device, glow::TEXTURE, self.id.0.get(), label)
     }
 }
 
 impl Drop for StorageImage {
     fn drop(&mut self) {
-        unsafe { self.device.gl.delete_texture(self.id) }
+        if !self.device.context_lost.get() {
+            unsafe { self.device.gl.delete_texture(self.id) }
+        }
     }
 }

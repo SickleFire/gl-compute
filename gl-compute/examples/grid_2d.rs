@@ -152,7 +152,7 @@ fn run_grid_2d(device: &ComputeDevice) -> Result<()> {
         .set_uniform("scale", scale)
         .run_2d(WIDTH, HEIGHT)?;
 
-    device.finish();
+    device.finish()?;
     let actual = dst_buf.read_vec()?;
 
     let max_diff = actual

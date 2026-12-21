@@ -1,14 +1,17 @@
 use glow::HasContext;
 
 use crate::buffer::{Buffer, BufferUsage, GpuPod};
-use crate::error::Result;
+use crate::error::{from_gl_error, Result};
 use crate::kernel::Kernel;
-use crate::Barrier;
 use crate::AtomicCounterBuffer;
+use crate::Barrier;
 use crate::ComputeError;
 
-use std::rc::Rc;
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
+
+const MAX_DRAINED_GL_ERRORS: usize = 16;
 
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,8 +25,14 @@ pub struct DeviceCaps {
 }
 
 #[derive(Clone)]
+/// A compute-capable OpenGL context wrapper.
+///
+/// Devices and their resources are confined to the thread where they are created:
+/// they are neither `Send` nor `Sync`. The OpenGL context must remain current on
+/// that thread for every operation and when resources are dropped.
 pub struct ComputeDevice {
     pub(crate) gl: Rc<glow::Context>,
+    pub(crate) context_lost: Rc<Cell<bool>>,
     pub(crate) caps: DeviceCaps,
     pub(crate) embedded: bool,
 }
@@ -78,6 +87,10 @@ impl ComputeDevice {
             let max_image_units = gl.get_parameter_i32(glow::MAX_IMAGE_UNITS) as u32;
             let max_atomic_counter_buffer_bindings =
                 gl.get_parameter_i32(glow::MAX_ATOMIC_COUNTER_BUFFER_BINDINGS) as u32;
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                return Err(from_gl_error(error));
+            }
 
             DeviceCaps {
                 max_work_group_size,
@@ -91,6 +104,7 @@ impl ComputeDevice {
 
         Ok(Self {
             gl: Rc::new(gl),
+            context_lost: Rc::new(Cell::new(false)),
             caps,
             embedded,
         })
@@ -118,13 +132,13 @@ impl ComputeDevice {
     where
         F: Fn(u32, u32, u32, u32, &str) + Send + Sync + 'static,
     {
+        self.drain_gl_errors()?;
         let Some(gl) = Rc::get_mut(&mut self.gl) else {
             return Err(ComputeError::DebugCallbackRequiresUniqueDevice);
         };
         if !gl.supports_debug() {
             return Err(ComputeError::DebugOutputUnsupported);
         }
-        crate::buffer::drain_gl_errors(gl);
         unsafe {
             gl.enable(glow::DEBUG_OUTPUT);
             gl.enable(glow::DEBUG_OUTPUT_SYNCHRONOUS);
@@ -132,9 +146,10 @@ impl ComputeDevice {
         }
         let error = unsafe { gl.get_error() };
         if error != glow::NO_ERROR {
-            return Err(ComputeError::GlError(format!(
-                "failed to enable GL debug output (error {error:#x})"
-            )));
+            if error == glow::CONTEXT_LOST {
+                self.context_lost.set(true);
+            }
+            return Err(from_gl_error(error));
         }
         Ok(())
     }
@@ -220,7 +235,10 @@ impl ComputeDevice {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn create_kernel_portable_from_file<P: AsRef<std::path::Path>>(&self, path: P) -> Result<Kernel> {
+    pub fn create_kernel_portable_from_file<P: AsRef<std::path::Path>>(
+        &self,
+        path: P,
+    ) -> Result<Kernel> {
         let path = path.as_ref();
         let body = std::fs::read_to_string(path).map_err(|e| crate::ComputeError::Io {
             path: path.to_path_buf(),
@@ -230,9 +248,20 @@ impl ComputeDevice {
     }
 
     /// Issues a memory barrier for earlier dispatches.
-    pub fn memory_barrier(&self, barrier: Barrier) {
+    ///
+    /// Returns an error if the context has been lost or OpenGL reports an error.
+    pub fn memory_barrier(&self, barrier: Barrier) -> Result<()> {
+        self.drain_gl_errors()?;
         // SAFETY: the device's context is current.
-        unsafe { self.gl.memory_barrier(barrier.bits()) }
+        unsafe {
+            self.gl.memory_barrier(barrier.bits());
+            let error = self.gl.get_error();
+            if error == glow::NO_ERROR {
+                Ok(())
+            } else {
+                Err(self.gl_error(error))
+            }
+        }
     }
 
     /// Blocks until all previously issued OpenGL commands complete.
@@ -246,30 +275,64 @@ impl ComputeDevice {
     ///   and drains the entire GPU command pipeline. This is useful for separating compute pipeline
     ///   timing/profiling from transfer overhead and ensuring all dispatches across multi-pass pipelines
     ///   are fully settled before CPU inspection.
-    pub fn finish(&self) {
+    ///
+    /// Returns an error if the context has been lost or OpenGL reports an error.
+    pub fn finish(&self) -> Result<()> {
+        self.drain_gl_errors()?;
         unsafe {
             self.gl.finish();
+            let error = self.gl.get_error();
+            if error == glow::NO_ERROR {
+                Ok(())
+            } else {
+                Err(self.gl_error(error))
+            }
         }
+    }
+
+    pub(crate) fn gl_error(&self, error: u32) -> ComputeError {
+        if error == glow::CONTEXT_LOST {
+            self.context_lost.set(true);
+            ComputeError::ContextLost
+        } else {
+            from_gl_error(error)
+        }
+    }
+
+    pub(crate) fn drain_gl_errors(&self) -> Result<()> {
+        if self.context_lost.get() {
+            return Err(ComputeError::ContextLost);
+        }
+        for _ in 0..MAX_DRAINED_GL_ERRORS {
+            let error = unsafe { self.gl.get_error() };
+            if error == glow::NO_ERROR {
+                return Ok(());
+            }
+            if error == glow::CONTEXT_LOST {
+                self.context_lost.set(true);
+                return Err(ComputeError::ContextLost);
+            }
+        }
+        Ok(())
     }
 }
 
 pub(crate) fn set_object_label(
-    gl: &glow::Context,
+    device: &ComputeDevice,
     identifier: u32,
     object: u32,
     label: &str,
 ) -> Result<()> {
+    device.drain_gl_errors()?;
+    let gl = &device.gl;
     if !gl.supports_debug() {
         return Err(ComputeError::DebugOutputUnsupported);
     }
-    crate::buffer::drain_gl_errors(gl);
     unsafe {
         gl.object_label(identifier, object, Some(label));
         let error = gl.get_error();
         if error != glow::NO_ERROR {
-            return Err(ComputeError::GlError(format!(
-                "failed to label GL object (error {error:#x})"
-            )));
+            return Err(device.gl_error(error));
         }
     }
     Ok(())

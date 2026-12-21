@@ -148,7 +148,7 @@ fn run_ping_pong_simulation(device: &ComputeDevice) -> Result<()> {
         }
     }
 
-    device.finish();
+    device.finish()?;
     let final_data = pp.front().read_vec()?;
     assert_eq!(final_data.len(), N);
 

@@ -1,4 +1,4 @@
-use crate::buffer::{drain_gl_errors, gl_size, Buffer, GpuPod};
+use crate::buffer::{gl_size, Buffer, GpuPod};
 use crate::device::ComputeDevice;
 use crate::error::{ComputeError, Result};
 use glow::HasContext;
@@ -8,7 +8,8 @@ use glow::HasContext;
 /// The transfer is queued when this value is created. Call [`flush`](Self::flush)
 /// before polling if the queued commands need to be submitted to the driver.
 /// A buffer-update memory barrier is issued before the copy so preceding shader
-/// writes are visible to the transfer.
+/// writes are visible to the transfer. It is thread-confined and its context
+/// must be current during operations and when the readback is dropped.
 pub struct Readback<T: GpuPod> {
     device: ComputeDevice,
     buffer: Option<glow::Buffer>,
@@ -40,9 +41,15 @@ impl<T: GpuPod> Readback<T> {
         let src_offset = gl_size::<T>(offset)?;
         let byte_len = gl_size::<T>(len)?;
         let gl = &source.device.gl;
-        drain_gl_errors(gl);
+        source.device.drain_gl_errors()?;
 
-        let staging = unsafe { gl.create_buffer().map_err(ComputeError::GlError)? };
+        let staging = match unsafe { gl.create_buffer() } {
+            Ok(staging) => staging,
+            Err(error) => {
+                source.device.drain_gl_errors()?;
+                return Err(ComputeError::GlError(error));
+            }
+        };
         unsafe {
             gl.bind_buffer(glow::COPY_READ_BUFFER, Some(source.id));
             gl.bind_buffer(glow::COPY_WRITE_BUFFER, Some(staging));
@@ -60,10 +67,11 @@ impl<T: GpuPod> Readback<T> {
             gl.bind_buffer(glow::COPY_WRITE_BUFFER, None);
 
             if error != glow::NO_ERROR {
+                if error == glow::CONTEXT_LOST {
+                    return Err(source.device.gl_error(error));
+                }
                 gl.delete_buffer(staging);
-                return Err(ComputeError::GlError(format!(
-                    "asynchronous readback setup failed (GL error {error:#x})"
-                )));
+                return Err(source.device.gl_error(error));
             }
         }
 
@@ -71,7 +79,12 @@ impl<T: GpuPod> Readback<T> {
             Ok(fence) => fence,
             Err(error) => {
                 unsafe { gl.delete_buffer(staging) };
-                return Err(ComputeError::GlError(error));
+                let gl_error = unsafe { gl.get_error() };
+                return Err(if gl_error == glow::NO_ERROR {
+                    ComputeError::GlError(error)
+                } else {
+                    source.device.gl_error(gl_error)
+                });
             }
         };
 
@@ -85,8 +98,19 @@ impl<T: GpuPod> Readback<T> {
     }
 
     /// Flushes queued commands so the readback transfer can make progress.
-    pub fn flush(&self) {
-        unsafe { self.device.gl.flush() }
+    ///
+    /// Returns an error if OpenGL reports a context loss or another GL error.
+    pub fn flush(&self) -> Result<()> {
+        self.device.drain_gl_errors()?;
+        unsafe {
+            self.device.gl.flush();
+            let error = self.device.gl.get_error();
+            if error == glow::NO_ERROR {
+                Ok(())
+            } else {
+                Err(self.device.gl_error(error))
+            }
+        }
     }
 
     /// Returns the data if the transfer has completed, or `None` without blocking.
@@ -94,6 +118,7 @@ impl<T: GpuPod> Readback<T> {
     /// This does not flush the command stream. Call [`flush`](Self::flush) first
     /// when required by the application's submission strategy.
     pub fn try_wait(&mut self) -> Result<Option<&[T]>> {
+        self.device.drain_gl_errors()?;
         if self.result.is_none() && self.poll(0)? {
             self.read_staging()?;
         }
@@ -102,7 +127,7 @@ impl<T: GpuPod> Readback<T> {
 
     /// Flushes queued commands and blocks until the data is available.
     pub fn wait(&mut self) -> Result<&[T]> {
-        self.flush();
+        self.flush()?;
         while self.result.is_none() {
             if self.poll(i32::MAX)? {
                 self.read_staging()?;
@@ -114,20 +139,24 @@ impl<T: GpuPod> Readback<T> {
     }
 
     fn poll(&self, timeout_ns: i32) -> Result<bool> {
+        self.device.drain_gl_errors()?;
         let Some(fence) = self.fence else {
             return Ok(true);
         };
-        let status = unsafe {
-            self.device
-                .gl
-                .client_wait_sync(fence, 0, timeout_ns)
-        };
+        let status = unsafe { self.device.gl.client_wait_sync(fence, 0, timeout_ns) };
         match status {
             glow::ALREADY_SIGNALED | glow::CONDITION_SATISFIED => Ok(true),
             glow::TIMEOUT_EXPIRED => Ok(false),
-            glow::WAIT_FAILED => Err(ComputeError::GlError(
-                "glClientWaitSync failed (GL_WAIT_FAILED)".to_owned(),
-            )),
+            glow::WAIT_FAILED => {
+                let error = unsafe { self.device.gl.get_error() };
+                if error == glow::NO_ERROR {
+                    Err(ComputeError::GlError(
+                        "glClientWaitSync failed (GL_WAIT_FAILED)".to_owned(),
+                    ))
+                } else {
+                    Err(self.device.gl_error(error))
+                }
+            }
             _ => Err(ComputeError::GlError(format!(
                 "glClientWaitSync returned unexpected status {status:#x}"
             ))),
@@ -143,7 +172,7 @@ impl<T: GpuPod> Readback<T> {
             .expect("non-empty readback has a staging buffer");
         let byte_len = gl_size::<T>(self.len)?;
         let gl = &self.device.gl;
-        drain_gl_errors(gl);
+        self.device.drain_gl_errors()?;
 
         let ptr = unsafe {
             gl.bind_buffer(glow::COPY_WRITE_BUFFER, Some(staging));
@@ -157,7 +186,11 @@ impl<T: GpuPod> Readback<T> {
                     gl.unmap_buffer(glow::COPY_WRITE_BUFFER);
                     gl.bind_buffer(glow::COPY_WRITE_BUFFER, None);
                 }
-                return Err(ComputeError::MapFailed(error));
+                return Err(if error == glow::NO_ERROR {
+                    ComputeError::MapFailed(error)
+                } else {
+                    self.device.gl_error(error)
+                });
             }
             ptr.cast::<T>()
         };
@@ -180,6 +213,9 @@ impl<T: GpuPod> Readback<T> {
 
 impl<T: GpuPod> Drop for Readback<T> {
     fn drop(&mut self) {
+        if self.device.context_lost.get() {
+            return;
+        }
         unsafe {
             if let Some(fence) = self.fence.take() {
                 self.device.gl.delete_sync(fence);

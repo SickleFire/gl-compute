@@ -1,5 +1,6 @@
 use crate::device::ComputeDevice;
-use crate::error::{ComputeError, Result};
+use crate::error::ComputeError;
+use crate::error::Result;
 use bytemuck::{Pod, Zeroable};
 use glow::{HasContext, SHADER_STORAGE_BUFFER};
 use std::marker::PhantomData;
@@ -34,22 +35,10 @@ impl BufferUsage {
     }
 }
 
-/// Upper bound on how many queued GL errors [`drain_gl_errors`] will discard.
+/// A GPU storage buffer owned by its [`ComputeDevice`](crate::ComputeDevice).
 ///
-/// After a lost context `glGetError` keeps returning `GL_CONTEXT_LOST`, so an
-/// unbounded drain loop would never finish.
-const MAX_DRAINED_GL_ERRORS: usize = 16;
-
-/// Discards stale GL errors so they aren't blamed on the next call.
-pub(crate) fn drain_gl_errors(gl: &glow::Context) {
-    for _ in 0..MAX_DRAINED_GL_ERRORS {
-        // SAFETY: `get_error` has no preconditions beyond a current context.
-        if unsafe { gl.get_error() } == glow::NO_ERROR {
-            break;
-        }
-    }
-}
-
+/// The buffer is thread-confined with its device. Its context must be current
+/// during all operations and when the buffer is dropped.
 pub struct Buffer<T: GpuPod> {
     pub(crate) device: ComputeDevice,
     pub(crate) id: glow::Buffer,
@@ -92,10 +81,15 @@ impl<T: GpuPod> Buffer<T> {
         let byte_offset = gl_size::<T>(offset)?;
         let bytes: &[u8] = bytemuck::cast_slice(data);
         let gl = &self.device.gl;
+        self.device.drain_gl_errors()?;
         unsafe {
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(self.id));
             gl.buffer_sub_data_u8_slice(glow::SHADER_STORAGE_BUFFER, byte_offset, bytes);
+            let error = gl.get_error();
             gl.bind_buffer(SHADER_STORAGE_BUFFER, None);
+            if error != glow::NO_ERROR {
+                return Err(self.device.gl_error(error));
+            }
         }
 
         Ok(())
@@ -182,9 +176,14 @@ impl<T: GpuPod> Buffer<T> {
     ) -> Result<glow::Buffer> {
         let gl = &device.gl;
         unsafe {
-            let id = gl.create_buffer().map_err(ComputeError::GlError)?;
-
-            drain_gl_errors(gl);
+            device.drain_gl_errors()?;
+            let id = match gl.create_buffer() {
+                Ok(id) => id,
+                Err(error) => {
+                    device.drain_gl_errors()?;
+                    return Err(ComputeError::GlError(error));
+                }
+            };
 
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, Some(id));
             match init_bytes {
@@ -195,8 +194,10 @@ impl<T: GpuPod> Buffer<T> {
             }
             let error = gl.get_error();
             gl.bind_buffer(glow::SHADER_STORAGE_BUFFER, None);
-
             if error != glow::NO_ERROR {
+                if error == glow::CONTEXT_LOST {
+                    return Err(device.gl_error(error));
+                }
                 gl.delete_buffer(id);
                 return Err(ComputeError::AllocationFailed(error));
             }
@@ -235,18 +236,14 @@ impl<T: GpuPod> Buffer<T> {
     /// Names this buffer in debug messages and tools such as RenderDoc.
     /// Returns an error if debug labeling is unsupported or the GL call fails.
     pub fn set_label(&self, label: &str) -> Result<()> {
-        crate::device::set_object_label(
-            &self.device.gl,
-            glow::BUFFER,
-            self.id.0.get(),
-            label,
-        )
+        crate::device::set_object_label(&self.device, glow::BUFFER, self.id.0.get(), label)
     }
 
     /// Copies `out.len()` elements starting at element `offset` into `out`.
     /// Maps instead of `glGetBufferSubData`, which doesn't exist in GLES.
     fn read_mapped(&self, offset: usize, out: &mut [T]) -> Result<()> {
-        let Some(ptr) = crate::mapped::map_range(self, offset, out.len(), glow::MAP_READ_BIT)? else {
+        let Some(ptr) = crate::mapped::map_range(self, offset, out.len(), glow::MAP_READ_BIT)?
+        else {
             return Ok(()); // zero-length
         };
         // SAFETY: the mapping covers exactly `out.len()` elements until `unmap`.
@@ -259,8 +256,10 @@ impl<T: GpuPod> Buffer<T> {
 
 impl<T: GpuPod> Drop for Buffer<T> {
     fn drop(&mut self) {
-        unsafe {
-            self.device.gl.delete_buffer(self.id);
+        if !self.device.context_lost.get() {
+            unsafe {
+                self.device.gl.delete_buffer(self.id);
+            }
         }
     }
 }

@@ -37,7 +37,7 @@ fn portable_kernel_runs() {
             .set_uniform("len", 300_u32)
             .run_1d(300)
             .unwrap();
-        device.finish();
+        device.finish().unwrap();
 
         let expected: Vec<f32> = input.iter().map(|v| v * 2.0).collect();
         assert_eq!(buf.read_vec().unwrap(), expected);
@@ -63,7 +63,7 @@ fn asynchronous_readback_works_on_gles() {
             .buffer_from_slice(&[3.0_f32, 4.0], BufferUsage::ReadWrite)
             .unwrap();
         let mut readback = buf.read_async().unwrap();
-        readback.flush();
+        readback.flush().unwrap();
         assert_eq!(readback.wait().unwrap(), [3.0, 4.0]);
     });
 }

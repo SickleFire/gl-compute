@@ -160,7 +160,7 @@ fn run_matmul(device: &ComputeDevice) -> Result<()> {
         .set_uniform("n", N as u32)
         .run_2d(N as u32, M as u32)?;
 
-    device.finish();
+    device.finish()?;
     let actual = c_buf.read_vec()?;
 
     let max_diff = actual
@@ -187,7 +187,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let holder = create_gl_context()?;
     let device =
         unsafe { ComputeDevice::from_loader_function(|name| holder.get_proc_address(name)) }?;
-    
+
     run_matmul(&device)?;
     Ok(())
 }

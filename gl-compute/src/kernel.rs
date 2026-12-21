@@ -4,8 +4,8 @@ use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::buffer::{drain_gl_errors, Buffer, GpuPod};
 use crate::atomic::AtomicCounterBuffer;
+use crate::buffer::{Buffer, GpuPod};
 use crate::device::ComputeDevice;
 use crate::error::Result;
 use crate::image::{ImageAccess, StorageImage};
@@ -168,12 +168,16 @@ pub trait IntoUniform<T: Into<UniformValue>> {
 }
 
 impl<T: Into<UniformValue>> IntoUniform<T> for &str {
-    fn name(&self) -> &str { self }
+    fn name(&self) -> &str {
+        self
+    }
 
     fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
-        kernel.uniform_location(self).ok_or_else(|| ComputeError::UniformNotFound {
-            name: (*self).to_string(),
-        })
+        kernel
+            .uniform_location(self)
+            .ok_or_else(|| ComputeError::UniformNotFound {
+                name: (*self).to_string(),
+            })
     }
 
     fn is_present(&self, kernel: &Kernel) -> bool {
@@ -182,12 +186,14 @@ impl<T: Into<UniformValue>> IntoUniform<T> for &str {
 }
 
 impl<T: Into<UniformValue>> IntoUniform<T> for String {
-    fn name(&self) -> &str { self }
+    fn name(&self) -> &str {
+        self
+    }
 
     fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
-        kernel.uniform_location(self).ok_or_else(|| ComputeError::UniformNotFound {
-            name: self.clone(),
-        })
+        kernel
+            .uniform_location(self)
+            .ok_or_else(|| ComputeError::UniformNotFound { name: self.clone() })
     }
 
     fn is_present(&self, kernel: &Kernel) -> bool {
@@ -196,11 +202,15 @@ impl<T: Into<UniformValue>> IntoUniform<T> for String {
 }
 
 impl<T: Into<UniformValue>> IntoUniform<T> for Uniform<T> {
-    fn name(&self) -> &str { &self.name }
+    fn name(&self) -> &str {
+        &self.name
+    }
 
     fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
         if self.kernel_id != kernel.id {
-            return Err(ComputeError::UniformKernelMismatch { name: self.name.to_string() });
+            return Err(ComputeError::UniformKernelMismatch {
+                name: self.name.to_string(),
+            });
         }
         Ok(self.location)
     }
@@ -211,7 +221,9 @@ impl<T: Into<UniformValue>> IntoUniform<T> for Uniform<T> {
 }
 
 impl<T: Into<UniformValue>> IntoUniform<T> for &Uniform<T> {
-    fn name(&self) -> &str { &self.name }
+    fn name(&self) -> &str {
+        &self.name
+    }
 
     fn resolve(&self, kernel: &Kernel) -> Result<UniformLocation> {
         (**self).resolve(kernel)
@@ -222,6 +234,9 @@ impl<T: Into<UniformValue>> IntoUniform<T> for &Uniform<T> {
     }
 }
 
+/// A linked compute program owned by its [`ComputeDevice`](crate::ComputeDevice).
+///
+/// Its context must be current during all operations and when the kernel is dropped.
 pub struct Kernel {
     pub(crate) device: ComputeDevice,
     pub(crate) program: glow::Program,
@@ -241,7 +256,10 @@ impl Kernel {
     /// This catches typos, inactive uniforms and type mismatches (e.g. `f32` for a
     /// `vec3`) immediately, instead of when the uniform is first set.
     pub fn uniform<T: UniformType>(&self, name: &str) -> Result<Uniform<T>> {
-        let location = self.uniform_location(name).ok_or_else(|| ComputeError::UniformNotFound {
+        self.device.drain_gl_errors()?;
+        let location = self.uniform_location(name);
+        self.device.drain_gl_errors()?;
+        let location = location.ok_or_else(|| ComputeError::UniformNotFound {
             name: name.to_string(),
         })?;
 
@@ -298,12 +316,25 @@ impl Kernel {
     ///Start from glsl source
     pub(crate) fn from_glsl(device: ComputeDevice, glsl_source: &str) -> Result<Kernel> {
         let gl = &device.gl;
+        device.drain_gl_errors()?;
         unsafe {
-            let shader = gl
-                .create_shader(COMPUTE_SHADER)
-                .map_err(ComputeError::GlError)?;
+            let shader = match gl.create_shader(COMPUTE_SHADER) {
+                Ok(shader) => shader,
+                Err(error) => {
+                    device.drain_gl_errors()?;
+                    return Err(ComputeError::GlError(error));
+                }
+            };
             gl.shader_source(shader, glsl_source);
             gl.compile_shader(shader);
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                if error == glow::CONTEXT_LOST {
+                    return Err(device.gl_error(error));
+                }
+                gl.delete_shader(shader);
+                return Err(device.gl_error(error));
+            }
 
             if !gl.get_shader_compile_status(shader) {
                 let log = gl.get_shader_info_log(shader);
@@ -315,7 +346,12 @@ impl Kernel {
                 Ok(p) => p,
                 Err(e) => {
                     gl.delete_shader(shader);
-                    return Err(ComputeError::GlError(e));
+                    let error = gl.get_error();
+                    return Err(if error == glow::NO_ERROR {
+                        ComputeError::GlError(e)
+                    } else {
+                        device.gl_error(error)
+                    });
                 }
             };
 
@@ -323,6 +359,14 @@ impl Kernel {
             gl.link_program(program);
             gl.detach_shader(program, shader);
             gl.delete_shader(shader);
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                if error == glow::CONTEXT_LOST {
+                    return Err(device.gl_error(error));
+                }
+                gl.delete_program(program);
+                return Err(device.gl_error(error));
+            }
 
             if !gl.get_program_link_status(program) {
                 let log = gl.get_program_info_log(program);
@@ -363,19 +407,16 @@ impl Kernel {
     /// Names this buffer in debug messages and tools such as RenderDoc.
     /// Returns an error if debug labeling is unsupported or the GL call fails.
     pub fn set_label(&self, label: &str) -> Result<()> {
-        crate::device::set_object_label(
-            &self.device.gl,
-            glow::PROGRAM,
-            self.program.0.get(),
-            label,
-        )
+        crate::device::set_object_label(&self.device, glow::PROGRAM, self.program.0.get(), label)
     }
 }
 
 impl Drop for Kernel {
     fn drop(&mut self) {
-        unsafe {
-            self.device.gl.delete_program(self.program);
+        if !self.device.context_lost.get() {
+            unsafe {
+                self.device.gl.delete_program(self.program);
+            }
         }
     }
 }
@@ -585,12 +626,7 @@ impl<'a> DispatchBuilder<'a> {
         }
     }
 
-    fn apply_uniform(
-        &self,
-        name: &str,
-        loc: UniformLocation,
-        value: UniformValue,
-    ) -> Result<()> {
+    fn apply_uniform(&self, name: &str, loc: UniformLocation, value: UniformValue) -> Result<()> {
         let mut value = value;
         if let Some(&ty) = self.kernel.uniform_types.get(name) {
             value = coerce_uniform(ty, value).ok_or_else(|| ComputeError::UniformTypeMismatch {
@@ -598,14 +634,13 @@ impl<'a> DispatchBuilder<'a> {
             })?;
         }
 
+        self.kernel.device.drain_gl_errors()?;
         self.use_kernel_program();
         let gl = &self.kernel.device.gl;
 
         // SAFETY: the program is current and `loc` belongs to it.
         unsafe {
             // Discard stale errors so they aren't blamed on this call.
-            drain_gl_errors(gl);
-
             match value {
                 UniformValue::Float(v) => gl.uniform_1_f32(Some(&loc), v),
                 UniformValue::Int(v) => gl.uniform_1_i32(Some(&loc), v),
@@ -625,10 +660,9 @@ impl<'a> DispatchBuilder<'a> {
 
             // Checked in every build profile so behavior doesn't differ between
             // debug and release.
-            if gl.get_error() != glow::NO_ERROR {
-                return Err(ComputeError::UniformTypeMismatch {
-                    name: name.to_string(),
-                });
+            let error = gl.get_error();
+            if error != glow::NO_ERROR {
+                return Err(self.kernel.device.gl_error(error));
             }
         }
 
@@ -667,6 +701,7 @@ impl<'a> DispatchBuilder<'a> {
             });
         }
 
+        self.kernel.device.drain_gl_errors()?;
         self.use_kernel_program();
         let gl = &self.kernel.device.gl;
 
@@ -676,7 +711,11 @@ impl<'a> DispatchBuilder<'a> {
             if !self.barrier.is_empty() {
                 gl.memory_barrier(self.barrier.bits());
             }
+            let error = gl.get_error();
             gl.use_program(None);
+            if error != glow::NO_ERROR {
+                return Err(self.kernel.device.gl_error(error));
+            }
         }
 
         Ok(())

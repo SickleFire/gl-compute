@@ -196,7 +196,7 @@ fn check_non_multiple_of_256_dispatch(
         .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
 
-    device.finish();
+    device.finish()?;
     let actual = buf.read_vec()?;
 
     assert_eq!(actual.len(), N);
@@ -261,7 +261,7 @@ fn check_typed_uniform_handle(device: &ComputeDevice) -> Result<(), Box<dyn std:
         .set_uniform_if_present(&factor_uniform, 3.0_f32)
         .run_1d(1)?;
 
-    device.finish();
+    device.finish()?;
     let actual = buf.read_vec()?;
     assert_eq!(actual, vec![9.0_f32]); // 3.0 * 3.0 = 9.0
     Ok(())
@@ -327,7 +327,7 @@ fn check_builder_error_prevents_dispatch(
     assert!(matches!(result, Err(ComputeError::UniformNotFound { .. })));
 
     // Nothing was dispatched.
-    device.finish();
+    device.finish()?;
     assert_eq!(buf.read_vec()?, [2.0]);
     Ok(())
 }
@@ -419,7 +419,7 @@ fn check_no_barrier(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Er
             .no_barrier()
             .run_1d(1)?;
     }
-    device.memory_barrier(gl_compute::Barrier::BUFFER_UPDATE);
+    device.memory_barrier(gl_compute::Barrier::BUFFER_UPDATE)?;
 
     assert_eq!(a.read_vec()?, [10.0]);
     assert_eq!(b.read_vec()?, [20.0]);
@@ -495,7 +495,7 @@ fn check_chained_multipass_with_barrier(
         .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
 
-    device.finish();
+    device.finish()?;
     let actual = buf.read_vec()?;
 
     assert_eq!(actual.len(), N);
@@ -680,7 +680,7 @@ fn check_mapped_write_then_dispatch(device: &ComputeDevice) -> Result<(), Box<dy
         .set_uniform("factor", 2.0_f32)
         .set_uniform("len", N as u32)
         .run_1d(N as u32)?;
-    device.finish();
+    device.finish()?;
 
     let m = buf.map_read()?;
     for (i, v) in m.iter().enumerate() {
@@ -705,7 +705,7 @@ void main() {
         .dispatch()
         .bind_image(0, &image, 0, ImageAccess::WriteOnly)
         .run_2d(8, 8)?;
-    device.finish();
+    device.finish()?;
     Ok(())
 }
 
@@ -725,7 +725,7 @@ void main() {
         .dispatch()
         .bind_atomic_counter(0, &counters)
         .run_1d(64)?;
-    device.finish();
+    device.finish()?;
     assert_eq!(counters.read()?, [64]);
     Ok(())
 }

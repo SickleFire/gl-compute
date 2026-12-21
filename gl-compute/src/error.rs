@@ -2,6 +2,14 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, ComputeError>;
 
+pub(crate) fn from_gl_error(error: u32) -> ComputeError {
+    if error == glow::CONTEXT_LOST {
+        ComputeError::ContextLost
+    } else {
+        ComputeError::GlError(format!("{error:#x}"))
+    }
+}
+
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum ComputeError {
@@ -33,6 +41,9 @@ pub enum ComputeError {
     #[error("OpenGL error: {0}")]
     GlError(String),
 
+    #[error("the OpenGL context was lost; all resources created from it are stale")]
+    ContextLost,
+
     #[error("buffer size exceeds i32::MAX bytes")]
     BufferTooLarge,
 
@@ -51,11 +62,15 @@ pub enum ComputeError {
     #[error("buffer usage invalid (must be {usage})")]
     BufferInvalidUsage { usage: String },
 
-    #[error("devices don't match")]
+    #[error("resource belongs to a different OpenGL context")]
     DeviceMismatch,
 
     #[error("failed to read shader file {}: {source}", path.display())]
-    Io { path: std::path::PathBuf, #[source] source: std::io::Error },
+    Io {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 
     #[error("failed to map buffer (GL error {0:#x})")]
     MapFailed(u32),
@@ -77,4 +92,25 @@ pub enum ComputeError {
 
     #[error("setting a debug callback requires a device with no clones or live resources")]
     DebugCallbackRequiresUniqueDevice,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{from_gl_error, ComputeError};
+
+    #[test]
+    fn context_loss_has_a_dedicated_error() {
+        assert!(matches!(
+            from_gl_error(glow::CONTEXT_LOST),
+            ComputeError::ContextLost
+        ));
+    }
+
+    #[test]
+    fn other_gl_errors_keep_their_code() {
+        assert!(matches!(
+            from_gl_error(glow::INVALID_OPERATION),
+            ComputeError::GlError(message) if message == "0x502"
+        ));
+    }
 }
