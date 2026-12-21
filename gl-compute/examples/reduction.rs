@@ -152,7 +152,7 @@ fn run_reduction(device: &ComputeDevice) -> Result<()> {
         .bind_buffer(0, &src_buf)
         .bind_buffer(1, &intermediate_buf)
         .set_uniform("len", N as u32)
-        .run_1d(N as u32)?;
+        .run_1d(N)?;
 
     device.finish()?;
     let partial_sums = intermediate_buf.read_vec()?;

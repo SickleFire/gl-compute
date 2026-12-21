@@ -686,12 +686,21 @@ impl<'a> DispatchBuilder<'a> {
 
     /// Dispatches `(groups_x, groups_y, groups_z)` workgroups.
     ///
+    /// Every group count must be nonzero, and the shader's local invocation
+    /// count must not exceed the device limit.
+    ///
     /// Returns the first error recorded while configuring the chain, if any,
     /// without dispatching.
     pub fn run_groups(&mut self, groups_x: u32, groups_y: u32, groups_z: u32) -> Result<()> {
         if let Some(error) = self.error.take() {
             return Err(error);
         }
+
+        validate_nonzero_groups([groups_x, groups_y, groups_z])?;
+        validate_local_invocations(
+            self.kernel.local_size,
+            self.kernel.device.caps().max_work_group_invocations,
+        )?;
 
         let max = self.kernel.device.caps().max_work_group_count;
         if groups_x > max[0] || groups_y > max[1] || groups_z > max[2] {
@@ -722,21 +731,89 @@ impl<'a> DispatchBuilder<'a> {
     }
 
     /// Dispatches enough groups to cover `total_invocations` in 1D.
-    pub fn run_1d(&mut self, total_invocations: u32) -> Result<()> {
-        let groups_x = total_invocations.div_ceil(self.kernel.local_size[0]);
+    ///
+    /// `total_invocations` must be nonzero. Returns an error if its workgroup
+    /// count cannot be represented by OpenGL's `u32` dispatch dimensions.
+    pub fn run_1d(&mut self, total_invocations: usize) -> Result<()> {
+        self.return_config_error()?;
+        validate_nonzero_dimensions(&[total_invocations])?;
+        let groups_x = checked_group_count(total_invocations, self.kernel.local_size[0])?;
         self.run_groups(groups_x, 1, 1)
     }
 
     /// Dispatches enough groups to cover a `width` x `height` grid.
-    pub fn run_2d(&mut self, width: u32, height: u32) -> Result<()> {
+    ///
+    /// Both dimensions must be nonzero.
+    pub fn run_2d(&mut self, width: usize, height: usize) -> Result<()> {
+        self.return_config_error()?;
+        validate_nonzero_dimensions(&[width, height])?;
         let [x, y, _] = self.kernel.local_size;
-        self.run_groups(width.div_ceil(x), height.div_ceil(y), 1)
+        self.run_groups(
+            checked_group_count(width, x)?,
+            checked_group_count(height, y)?,
+            1,
+        )
     }
 
     /// Dispatches enough groups to cover a `width` x `height` x `depth` volume.
-    pub fn run_3d(&mut self, width: u32, height: u32, depth: u32) -> Result<()> {
+    ///
+    /// All dimensions must be nonzero.
+    pub fn run_3d(&mut self, width: usize, height: usize, depth: usize) -> Result<()> {
+        self.return_config_error()?;
+        validate_nonzero_dimensions(&[width, height, depth])?;
         let [x, y, z] = self.kernel.local_size;
-        self.run_groups(width.div_ceil(x), height.div_ceil(y), depth.div_ceil(z))
+        self.run_groups(
+            checked_group_count(width, x)?,
+            checked_group_count(height, y)?,
+            checked_group_count(depth, z)?,
+        )
+    }
+
+    fn return_config_error(&mut self) -> Result<()> {
+        if let Some(error) = self.error.take() {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn checked_group_count(invocations: usize, local_size: u32) -> Result<u32> {
+    if invocations == 0 || local_size == 0 {
+        return Err(ComputeError::InvalidDispatchDimensions);
+    }
+
+    let invocations = invocations as u128;
+    let local_size = u128::from(local_size);
+    let groups = invocations / local_size + u128::from(invocations % local_size != 0);
+    u32::try_from(groups).map_err(|_| ComputeError::DispatchSizeTooLarge { requested: groups })
+}
+
+fn validate_nonzero_dimensions(dimensions: &[usize]) -> Result<()> {
+    if dimensions.contains(&0) {
+        Err(ComputeError::InvalidDispatchDimensions)
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_nonzero_groups(groups: [u32; 3]) -> Result<()> {
+    if groups.contains(&0) {
+        Err(ComputeError::InvalidDispatchDimensions)
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_local_invocations(local_size: [u32; 3], max: u32) -> Result<()> {
+    let requested = local_size
+        .into_iter()
+        .try_fold(1_u32, |product, size| product.checked_mul(size))
+        .unwrap_or(u32::MAX);
+    if requested > max {
+        Err(ComputeError::InvocationsExceeded { requested, max })
+    } else {
+        Ok(())
     }
 }
 
@@ -770,5 +847,74 @@ fn accepts(ty: u32, v: &UniformValue) -> bool {
         glow::FLOAT_MAT4 => matches!(v, V::Mat4(_)),
         // Images, samplers, mat2/3, etc.: pass through and let GL decide.
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::{
+        checked_group_count, validate_local_invocations, validate_nonzero_dimensions,
+        validate_nonzero_groups,
+    };
+    use crate::ComputeError;
+
+    #[test]
+    fn dispatch_dimensions_must_be_nonzero() {
+        for dimensions in [&[0][..], &[1, 0][..], &[1, 1, 0][..]] {
+            assert!(matches!(
+                validate_nonzero_dimensions(dimensions),
+                Err(ComputeError::InvalidDispatchDimensions)
+            ));
+        }
+        assert!(matches!(
+            checked_group_count(0, 1),
+            Err(ComputeError::InvalidDispatchDimensions)
+        ));
+        assert!(matches!(
+            checked_group_count(1, 0),
+            Err(ComputeError::InvalidDispatchDimensions)
+        ));
+        for groups in [[0, 1, 1], [1, 0, 1], [1, 1, 0]] {
+            assert!(matches!(
+                validate_nonzero_groups(groups),
+                Err(ComputeError::InvalidDispatchDimensions)
+            ));
+        }
+    }
+
+    #[test]
+    fn dimensions_round_up_without_overflow() {
+        assert_eq!(checked_group_count(257, 256).unwrap(), 2);
+        assert_eq!(checked_group_count(256, 256).unwrap(), 1);
+    }
+
+    #[test]
+    fn oversized_group_count_is_rejected() {
+        if usize::BITS > 32 {
+            let expected = usize::MAX as u128 / 256 + u128::from(usize::MAX as u128 % 256 != 0);
+            assert!(matches!(
+                checked_group_count(usize::MAX, 256),
+                Err(ComputeError::DispatchSizeTooLarge { requested }) if requested == expected
+            ));
+        }
+    }
+
+    #[test]
+    fn local_invocation_limit_is_enforced() {
+        assert!(validate_local_invocations([4, 4, 4], 64).is_ok());
+        assert!(matches!(
+            validate_local_invocations([4, 4, 4], 63),
+            Err(ComputeError::InvocationsExceeded {
+                requested: 64,
+                max: 63
+            })
+        ));
+        assert!(matches!(
+            validate_local_invocations([u32::MAX; 3], 1024),
+            Err(ComputeError::InvocationsExceeded {
+                requested: u32::MAX,
+                max: 1024
+            })
+        ));
     }
 }

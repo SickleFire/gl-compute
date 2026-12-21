@@ -194,7 +194,7 @@ fn check_non_multiple_of_256_dispatch(
         .bind_buffer(0, &buf)
         .set_uniform("factor", factor)
         .set_uniform("len", N as u32)
-        .run_1d(N as u32)?;
+        .run_1d(N)?;
 
     device.finish()?;
     let actual = buf.read_vec()?;
@@ -306,8 +306,27 @@ fn check_uniform_handle_rejected_by_other_kernel(
         Err(ComputeError::UniformKernelMismatch { .. })
     ));
 
-    // The kernel that created it still accepts it.
-    a.dispatch().set_uniform(&handle, 1.0_f32).set_uniform("len", 0_u32).run_1d(0)?;
+    Ok(())
+}
+
+fn check_dispatch_rejects_zero_dimensions(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+
+    for result in [
+        kernel.dispatch().run_groups(0, 1, 1),
+        kernel.dispatch().run_1d(0),
+        kernel.dispatch().run_2d(0, 1),
+        kernel.dispatch().run_2d(1, 0),
+        kernel.dispatch().run_3d(1, 1, 0),
+    ] {
+        assert!(matches!(
+            result,
+            Err(ComputeError::InvalidDispatchDimensions)
+        ));
+    }
+
     Ok(())
 }
 
@@ -485,7 +504,7 @@ fn check_chained_multipass_with_barrier(
         .set_uniform("factor", factor)
         .set_uniform("len", N as u32)
         .barrier(gl_compute::Barrier::SHADER_STORAGE)
-        .run_1d(N as u32)?;
+        .run_1d(N)?;
 
     // Pass 2: add bias to the updated storage buffer contents
     bias_kernel
@@ -493,7 +512,7 @@ fn check_chained_multipass_with_barrier(
         .bind_buffer(0, &buf)
         .set_uniform("bias", bias)
         .set_uniform("len", N as u32)
-        .run_1d(N as u32)?;
+        .run_1d(N)?;
 
     device.finish()?;
     let actual = buf.read_vec()?;
@@ -527,7 +546,7 @@ fn run_ping_pong_steps(
             .bind_buffer(0, pp.front())
             .bind_buffer(1, pp.back())
             .set_uniform("len", n as u32)
-            .run_1d(n as u32)?;
+            .run_1d(n)?;
         pp.swap();
     }
 
@@ -679,7 +698,7 @@ fn check_mapped_write_then_dispatch(device: &ComputeDevice) -> Result<(), Box<dy
         .bind_buffer(0, &buf)
         .set_uniform("factor", 2.0_f32)
         .set_uniform("len", N as u32)
-        .run_1d(N as u32)?;
+        .run_1d(N)?;
     device.finish()?;
 
     let m = buf.map_read()?;
@@ -774,4 +793,5 @@ gpu_tests! {
     typed_uniform_handle => check_typed_uniform_handle,
     typed_uniform_type_checked_at_creation => check_typed_uniform_type_checked_at_creation,
     uniform_handle_rejected_by_other_kernel => check_uniform_handle_rejected_by_other_kernel,
+    dispatch_rejects_zero_dimensions => check_dispatch_rejects_zero_dimensions,
 }

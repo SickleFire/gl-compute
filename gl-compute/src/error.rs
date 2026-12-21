@@ -28,6 +28,12 @@ pub enum ComputeError {
     #[error("total invocations {requested} exceeds max {max}")]
     InvocationsExceeded { requested: u32, max: u32 },
 
+    #[error("dispatch dimensions must be greater than zero")]
+    InvalidDispatchDimensions,
+
+    #[error("workgroup count {requested} cannot be represented as u32")]
+    DispatchSizeTooLarge { requested: u128 },
+
     #[error("buffer access out of bounds: offset={offset}, len={len}, capacity={capacity}")]
     OutOfBounds {
         offset: usize,

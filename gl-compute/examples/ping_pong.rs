@@ -137,7 +137,7 @@ fn run_ping_pong_simulation(device: &ComputeDevice) -> Result<()> {
             .bind_buffer(0, pp.front())
             .bind_buffer(1, pp.back())
             .set_uniform("len", N as u32)
-            .run_1d(N as u32)?;
+            .run_1d(N)?;
 
         pp.swap();
 

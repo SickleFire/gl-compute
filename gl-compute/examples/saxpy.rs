@@ -137,7 +137,7 @@ fn run_saxpy(device: &ComputeDevice) -> Result<()> {
         .bind_buffer(1, &buf_y)
         .set_uniform("alpha", alpha)
         .set_uniform("len", N as u32)
-        .run_1d(N as u32)?;
+        .run_1d(N)?;
 
     device.finish()?;
     let actual_y = buf_y.read_vec()?;

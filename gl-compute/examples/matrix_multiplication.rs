@@ -158,7 +158,7 @@ fn run_matmul(device: &ComputeDevice) -> Result<()> {
         .set_uniform("m", M as u32)
         .set_uniform("k", K as u32)
         .set_uniform("n", N as u32)
-        .run_2d(N as u32, M as u32)?;
+        .run_2d(N, M)?;
 
     device.finish()?;
     let actual = c_buf.read_vec()?;
