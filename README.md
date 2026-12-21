@@ -33,7 +33,7 @@ and must not be used. Create a new context and device and recreate those resourc
 
 ```toml
 [dependencies]
-gl-compute = "0.3"
+gl-compute = "1"
 ```
 
 ## Usage
