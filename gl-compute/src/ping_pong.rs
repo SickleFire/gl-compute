@@ -2,12 +2,15 @@ use crate::Buffer;
 use crate::BufferUsage;
 use crate::ComputeError;
 use crate::GpuPod;
+
+/// A pair of equally sized read/write buffers for alternating dispatch passes.
 pub struct PingPong<T: GpuPod> {
     buffers: [Buffer<T>; 2],
     front: usize, // index of the buffer currently holding "current" data
 }
 
 impl<T: GpuPod> PingPong<T> {
+    /// Creates a ping-pong pair from two same-device, same-length buffers.
     pub fn new(a: Buffer<T>, b: Buffer<T>) -> Result<Self, ComputeError> {
         if !std::rc::Rc::ptr_eq(&a.device.gl, &b.device.gl) {
             return Err(ComputeError::DeviceMismatch);
@@ -33,14 +36,17 @@ impl<T: GpuPod> PingPong<T> {
         })
     }
 
+    /// Returns the buffer currently designated as the front buffer.
     pub fn front(&self) -> &Buffer<T> {
         &self.buffers[self.front]
     }
 
+    /// Returns the buffer not currently designated as the front buffer.
     pub fn back(&self) -> &Buffer<T> {
         &self.buffers[self.front ^ 1]
     }
 
+    /// Exchanges the front and back buffers.
     pub fn swap(&mut self) {
         self.front ^= 1
     }

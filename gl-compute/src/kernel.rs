@@ -252,11 +252,14 @@ pub struct Kernel {
     local_size: [u32; 3],
 }
 
-/// Reflection data cached when a kernel is linked.
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Reflection data cached when a kernel is linked.
 pub struct KernelMetadata {
+    /// Local workgroup size as X, Y, Z dimensions.
     pub local_size: [u32; 3],
+    /// Reflected default-block uniforms.
     pub uniforms: Vec<UniformMetadata>,
+    /// Reflected uniform blocks.
     pub uniform_blocks: Vec<UniformBlockMetadata>,
 }
 
@@ -343,6 +346,7 @@ impl UniformArrayValue for bool {
 }
 
 impl Kernel {
+    /// Returns the shader's local workgroup size as X, Y, Z dimensions.
     pub fn local_size(&self) -> [u32; 3] {
         self.local_size
     }
@@ -627,6 +631,7 @@ fn parse_local_size(source: &str) -> Option<[u32; 3]> {
     ])
 }
 
+/// Builder for binding resources and dispatching a linked kernel.
 pub struct DispatchBuilder<'a> {
     pub(crate) kernel: &'a Kernel,
     pub(crate) barrier: Barrier,
@@ -887,6 +892,7 @@ impl<'a> DispatchBuilder<'a> {
         self
     }
 
+    /// Binds a storage image to an image-unit binding point.
     pub fn bind_image(
         &mut self,
         binding: u32,
@@ -920,6 +926,7 @@ impl<'a> DispatchBuilder<'a> {
         self
     }
 
+    /// Binds an atomic-counter buffer to an atomic-counter binding point.
     pub fn bind_atomic_counter(
         &mut self,
         binding: u32,

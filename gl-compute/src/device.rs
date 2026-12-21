@@ -15,17 +15,29 @@ const MAX_DRAINED_GL_ERRORS: usize = 16;
 
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Queried limits and alignments for the active OpenGL context.
 pub struct DeviceCaps {
+    /// Maximum workgroup size on the X, Y, and Z axes.
     pub max_work_group_size: [u32; 3],
+    /// Maximum dispatch workgroup count on the X, Y, and Z axes.
     pub max_work_group_count: [u32; 3],
+    /// Maximum total local invocations in one workgroup.
     pub max_work_group_invocations: u32,
+    /// Maximum shader-storage-buffer binding points.
     pub max_shader_storage_buffer_bindings: u32,
+    /// Maximum bytes allowed in one shader-storage block.
     pub max_shader_storage_block_size: u64,
+    /// Required alignment for shader-storage-buffer range offsets, in bytes.
     pub shader_storage_buffer_offset_alignment: u32,
+    /// Maximum uniform-buffer binding points.
     pub max_uniform_buffer_bindings: u32,
+    /// Maximum bytes allowed in one uniform block.
     pub max_uniform_block_size: u64,
+    /// Required alignment for uniform-buffer range offsets, in bytes.
     pub uniform_buffer_offset_alignment: u32,
+    /// Maximum image-unit binding points.
     pub max_image_units: u32,
+    /// Maximum atomic-counter-buffer binding points.
     pub max_atomic_counter_buffer_bindings: u32,
 }
 
@@ -192,6 +204,7 @@ impl ComputeDevice {
         Buffer::uninit(self.clone(), len, usage)
     }
 
+    /// Creates a 2D storage image with the requested dimensions and format.
     pub fn create_storage_image_2d(
         &self,
         width: u32,
@@ -201,6 +214,7 @@ impl ComputeDevice {
         crate::StorageImage::from_2d(self.clone(), width, height, format)
     }
 
+    /// Creates a 3D storage image with the requested dimensions and format.
     pub fn create_storage_image_3d(
         &self,
         width: u32,
@@ -211,6 +225,7 @@ impl ComputeDevice {
         crate::StorageImage::from_3d(self.clone(), width, height, depth, format)
     }
 
+    /// Creates an atomic-counter buffer containing `len` counters.
     pub fn atomic_counter_buffer(&self, len: usize) -> Result<AtomicCounterBuffer> {
         AtomicCounterBuffer::new(self.clone(), len)
     }
@@ -365,4 +380,57 @@ pub(crate) fn set_object_label(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ComputeDevice;
+    use crate::ComputeError;
+    use std::{ffi::c_void, ptr};
+
+    unsafe extern "system" fn get_string(_name: u32) -> *const u8 {
+        b"4.3 Mock\0".as_ptr()
+    }
+
+    unsafe extern "system" fn get_integer(name: u32, value: *mut i32) {
+        *value = if name == glow::NUM_EXTENSIONS { 0 } else { 1 };
+    }
+
+    unsafe extern "system" fn get_indexed_integer(_name: u32, _index: u32, value: *mut i32) {
+        *value = 1;
+    }
+
+    unsafe extern "system" fn get_integer64(_name: u32, value: *mut i64) {
+        *value = 1;
+    }
+
+    unsafe extern "system" fn get_error() -> u32 {
+        glow::NO_ERROR
+    }
+
+    fn test_device() -> ComputeDevice {
+        let gl = unsafe {
+            glow::Context::from_loader_function(|name| match name {
+                "glGetString" => get_string as *const () as *const c_void,
+                "glGetIntegerv" => get_integer as *const () as *const c_void,
+                "glGetIntegeri_v" => get_indexed_integer as *const () as *const c_void,
+                "glGetInteger64v" => get_integer64 as *const () as *const c_void,
+                "glGetError" => get_error as *const () as *const c_void,
+                _ => ptr::null(),
+            })
+        };
+        ComputeDevice::new(gl).expect("mock OpenGL 4.3 context should initialize")
+    }
+
+    #[test]
+    fn context_loss_is_sticky_and_shared_with_device_clones() {
+        let device = test_device();
+        let clone = device.clone();
+
+        assert!(matches!(
+            device.gl_error(glow::CONTEXT_LOST),
+            ComputeError::ContextLost
+        ));
+        assert!(matches!(clone.finish(), Err(ComputeError::ContextLost)));
+    }
 }

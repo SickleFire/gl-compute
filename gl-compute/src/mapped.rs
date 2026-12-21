@@ -126,6 +126,7 @@ pub struct MappedWrite<'a, T: GpuPod> {
 }
 
 impl<T: GpuPod> MappedWrite<'_, T> {
+    /// Returns the mapped buffer contents as a mutable slice.
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         match self.ptr {
             // SAFETY: exclusive borrow of the buffer; mapping covers `len` elements.

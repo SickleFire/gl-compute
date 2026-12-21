@@ -44,13 +44,16 @@ impl AtomicCounterBuffer {
         Ok(Self { device, id, len })
     }
 
+    /// Returns the number of `u32` counters in the buffer.
     pub fn len(&self) -> usize {
         self.len
     }
+    /// Returns `true` if the buffer has no counters.
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    /// Reads all counter values back into a newly allocated `Vec<u32>`.
     pub fn read(&self) -> Result<Vec<u32>> {
         let mut values = vec![0u32; self.len];
         if values.is_empty() {
@@ -80,14 +83,17 @@ impl AtomicCounterBuffer {
         Ok(values)
     }
 
+    /// Resets every counter to zero.
     pub fn reset(&mut self) -> Result<()> {
         self.clear(0)
     }
 
+    /// Sets every counter to `value`.
     pub fn clear(&mut self, value: u32) -> Result<()> {
         self.write(&vec![value; self.len])
     }
 
+    /// Replaces the counter values; `values` must contain exactly [`len`](Self::len) entries.
     pub fn write(&mut self, values: &[u32]) -> Result<()> {
         if values.len() != self.len {
             return Err(ComputeError::OutOfBounds {

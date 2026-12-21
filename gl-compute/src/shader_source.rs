@@ -21,6 +21,7 @@ pub(crate) struct ProcessedShader {
 }
 
 impl ShaderSource {
+    /// Creates shader source with no compile-time definitions or named includes.
     pub fn new(source: impl Into<String>) -> Self {
         Self {
             source: source.into(),

@@ -5,11 +5,17 @@ use crate::error::{ComputeError, Result};
 use glow::{PixelPackData, PixelUnpackData};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Internal pixel format for a storage image.
 pub enum ImageFormat {
+    /// Four 8-bit unsigned channels.
     Rgba8,
+    /// One 32-bit unsigned red channel.
     R32ui,
+    /// Four 32-bit floating-point channels.
     Rgba32f,
+    /// Four 32-bit signed-integer channels.
     Rgba32i,
+    /// Four 32-bit unsigned-integer channels.
     Rgba32ui,
 }
 
@@ -36,9 +42,13 @@ impl ImageFormat {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a shader may access a bound storage image.
 pub enum ImageAccess {
+    /// Shader access is read-only.
     ReadOnly,
+    /// Shader access is write-only.
     WriteOnly,
+    /// Shader access is read/write.
     ReadWrite,
 }
 
@@ -171,15 +181,19 @@ impl StorageImage {
         })
     }
 
+    /// Returns the image width in pixels.
     pub fn width(&self) -> u32 {
         self.width
     }
+    /// Returns the image height in pixels.
     pub fn height(&self) -> u32 {
         self.height
     }
+    /// Returns the image depth in pixels (always 1 for 2D images).
     pub fn depth(&self) -> u32 {
         self.depth
     }
+    /// Returns the image's pixel format.
     pub fn format(&self) -> ImageFormat {
         self.format
     }

@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Install Linux graphics dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev \
+            libgl1-mesa-dri \
+            libwayland-dev \
+            libx11-dev \
+            libxkbcommon-x11-dev \
+            xvfb
+
+      - name: Check formatting
+        run: rustfmt --edition 2021 --check gl-compute/tests/common/mod.rs
+
+      - name: Compile all targets
+        if: runner.os != 'Linux'
+        run: cargo test --workspace --all-targets --no-run
+
+      - name: Test desktop OpenGL and GLES
+        if: runner.os == 'Linux'
+        run: xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 cargo test --workspace --all-targets

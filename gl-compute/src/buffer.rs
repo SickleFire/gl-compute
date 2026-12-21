@@ -171,9 +171,9 @@ impl<T: GpuPod> Buffer<T> {
     ///
     /// # Synchronization & Performance Note
     ///
-    /// Like [`read_vec()`], calling `read_into()` blocks the CPU until preceding GPU operations
+    /// Like [`Self::read_vec`], calling `read_into()` blocks the CPU until preceding GPU operations
     /// on this buffer finish, and it only sees a dispatch's writes if a barrier was issued
-    /// after that dispatch (see [`read_vec()`]). Frequent readbacks cause CPU-GPU
+    /// after that dispatch (see [`Self::read_vec`]). Frequent readbacks cause CPU-GPU
     /// synchronization bottlenecks and stall the GPU pipeline. Prefer keeping intermediate
     /// data on the GPU across passes.
     pub fn read_into(&self, out: &mut [T]) -> Result<()> {

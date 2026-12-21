@@ -235,6 +235,48 @@ fn check_zero_length_buffer_operations(
     Ok(())
 }
 
+fn check_resource_lifetime_is_owned_by_resources(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let buffer = {
+        let cloned_device = device.clone();
+        cloned_device.buffer_from_slice(&[4_u32, 8, 15], BufferUsage::ReadWrite)?
+    };
+
+    assert_eq!(buffer.read_vec()?, [4, 8, 15]);
+    drop(buffer);
+
+    let kernel = device.create_kernel_from_glsl(
+        "#version 430 core
+        layout(local_size_x = 1) in;
+        void main() {}",
+    )?;
+    drop(kernel);
+    device.finish()?;
+    Ok(())
+}
+
+fn check_shader_edge_cases(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
+    let no_resource_kernel = device.create_kernel_from_glsl(
+        "#version 430 core
+        layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+        void main() {}",
+    )?;
+    assert_eq!(no_resource_kernel.local_size(), [1, 1, 1]);
+    no_resource_kernel.dispatch().run_groups(1, 1, 1)?;
+
+    let invalid_local_size = device.create_kernel_from_glsl(
+        "#version 430 core
+        layout(local_size_x = 0) in;
+        void main() {}",
+    );
+    assert!(matches!(
+        invalid_local_size,
+        Err(ComputeError::ShaderCompile(_))
+    ));
+    Ok(())
+}
+
 fn check_non_multiple_of_256_dispatch(
     device: &ComputeDevice,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -579,11 +621,18 @@ fn check_invalid_binding(device: &ComputeDevice) -> Result<(), Box<dyn std::erro
 fn check_workgroup_count_exceeded(
     device: &ComputeDevice,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let caps = device.caps();
+    assert!(caps.max_work_group_size.iter().all(|&limit| limit > 0));
+    assert!(caps.max_work_group_count.iter().all(|&limit| limit > 0));
+    assert!(caps.max_work_group_invocations > 0);
+
     let buf = device.buffer_from_slice(&[1.0_f32; 256], BufferUsage::ReadWrite)?;
     let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
 
-    let max_x = device.caps().max_work_group_count[0];
-    let over_limit_x = max_x.saturating_add(1);
+    let max_x = caps.max_work_group_count[0];
+    let over_limit_x = max_x
+        .checked_add(1)
+        .expect("hardware limit fits below u32::MAX");
 
     let err = kernel
         .dispatch()
@@ -937,6 +986,8 @@ gpu_tests! {
     non_multiple_of_256_dispatch => check_non_multiple_of_256_dispatch,
     local_size => check_local_size,
     workgroup_count_exceeded => check_workgroup_count_exceeded,
+    resource_lifetime_is_owned_by_resources => check_resource_lifetime_is_owned_by_resources,
+    shader_edge_cases => check_shader_edge_cases,
     chained_multipass_with_barrier => check_chained_multipass_with_barrier,
     invalid_shader => check_invalid_shader,
     missing_uniform => check_missing_uniform,

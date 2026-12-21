@@ -14,7 +14,10 @@ use std::num::NonZeroU32;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, OnceLock};
 use winit::event_loop::EventLoop;
+#[cfg(target_os = "windows")]
 use winit::platform::windows::EventLoopBuilderExtWindows;
+#[cfg(target_os = "linux")]
+use winit::platform::x11::EventLoopBuilderExtX11;
 use winit::window::WindowAttributes;
 
 type Job = Box<dyn FnOnce(&ComputeDevice) + Send>;
@@ -65,11 +68,11 @@ where
     }
 }
 
-fn gl_thread(
-    api: ContextApi,
-    jobs: mpsc::Receiver<Job>,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn gl_thread(api: ContextApi, jobs: mpsc::Receiver<Job>) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     let event_loop = EventLoop::builder().with_any_thread(true).build()?;
+    #[cfg(target_os = "macos")]
+    let event_loop = EventLoop::builder().build()?;
     let window_attrs = WindowAttributes::default().with_visible(false);
 
     let (window, config) = DisplayBuilder::new()
