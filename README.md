@@ -6,8 +6,9 @@ A lightweight OpenGL compute shader library for Rust, built on [`glow`](https://
 
 - **Compute device**: checks the context version and queries compute limits.
 - **Buffers**: typed shader storage buffers, created from a slice or uninitialized, with readback, range binding, GPU copies, and clear/reset operations.
-- **Kernels**: compile complete GLSL compute shaders, with the workgroup size read from the linked program.
-- **Dispatch**: builder for binding buffers, setting uniforms, and running workgroups directly or through indirect commands.
+- **Kernels**: compile GLSL compute shaders, cache reflected uniform and uniform-block metadata, and include source context in compiler diagnostics.
+- **Dispatch**: builder for binding storage/uniform buffers, setting scalar/vector and array uniforms, and running workgroups directly or through indirect commands.
+- **Shader source**: register named includes and compile-time definitions to share source and specialize kernels portably.
 - **Storage images**: 2D/3D texture allocations, image-unit bindings, upload/download, copies, and clear/reset operations.
 - **Atomic counters**: typed atomic counter buffer allocations and bindings.
 
@@ -71,6 +72,46 @@ device.finish()?;
 assert_eq!(buf.read_vec()?, [2.0, 4.0, 6.0, 8.0]);
 ```
 
+Uniform arrays, `std140` uniform blocks, and compile-time shader definitions can
+be used together. Buffer element types should match the GLSL block layout:
+
+```rust,ignore
+use gl_compute::{BufferUsage, ShaderSource};
+
+let source = ShaderSource::new(r#"
+#version 430 core
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Output { float values[]; };
+uniform float weights[3];
+layout(std140, binding = 1) uniform Params { vec4 scale; };
+#include "math.glsl"
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    values[i] = multiply(weights[i], scale.x);
+}
+"#)
+.with_name("weighted.comp")
+.define("FACTOR", "2.0")
+.include("math.glsl", "float multiply(float x, float y) { return x * y * FACTOR; }");
+
+let kernel = device.create_kernel_from_source(&source)?;
+let output = device.buffer_from_slice(&[0.0_f32; 3], BufferUsage::ReadWrite)?;
+let params = device.buffer_from_slice(&[[1.5_f32, 0.0, 0.0, 0.0]], BufferUsage::ReadOnly)?;
+kernel
+    .dispatch()
+    .bind_buffer(0, &output)
+    .bind_uniform_block("Params", &params)
+    .set_uniform_array("weights", &[1.0_f32, 2.0, 3.0])
+    .run_1d(3)?;
+```
+
+`ShaderSource::define` inserts GLSL `#define`s after `#version`; these are
+compile-time specializations rather than GL 4.6/SPIR-V specialization constants.
+Includes are supplied by name using `ShaderSource::include`. The linked
+`kernel.metadata()` exposes cached uniform types, array lengths, uniform-block
+bindings/sizes, and workgroup size. `bind_uniform_block_range` can bind a
+validated byte range when a larger buffer contains multiple structures.
+
 For pollable readback, queue an owned snapshot and explicitly flush it before
 polling. `try_wait` returns `None` while the GPU transfer is pending; `wait`
 flushes and blocks until the data is available.
@@ -123,7 +164,7 @@ Both compare the GPU output against a CPU reference.
 
 ## Roadmap
 
-- Procedural macros for simpler kernel compilation and pipeline bindings.
+- Procedural macros for simpler pipeline bindings.
 
 ## License
 

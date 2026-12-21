@@ -9,6 +9,7 @@ use crate::buffer::{Buffer, GpuPod};
 use crate::device::ComputeDevice;
 use crate::error::Result;
 use crate::image::{ImageAccess, StorageImage};
+use crate::shader_source::{format_diagnostics, ProcessedShader};
 use crate::ComputeError;
 use bitflags::bitflags;
 use glow::{HasContext, UniformLocation, COMPUTE_SHADER};
@@ -245,12 +246,110 @@ pub struct Kernel {
     pub(crate) id: u64,
     uniforms: RefCell<HashMap<String, Option<UniformLocation>>>,
     uniform_types: HashMap<String, u32>,
+    uniform_array_sizes: HashMap<String, usize>,
+    uniform_blocks: HashMap<String, UniformBlockMetadata>,
+    metadata: KernelMetadata,
     local_size: [u32; 3],
+}
+
+/// Reflection data cached when a kernel is linked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelMetadata {
+    pub local_size: [u32; 3],
+    pub uniforms: Vec<UniformMetadata>,
+    pub uniform_blocks: Vec<UniformBlockMetadata>,
+}
+
+/// Name, GLSL type, and active array length of a default-block uniform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniformMetadata {
+    pub name: String,
+    pub glsl_type: String,
+    pub array_size: usize,
+}
+
+/// Reflected std140 uniform block layout summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UniformBlockMetadata {
+    pub name: String,
+    pub binding: u32,
+    pub byte_size: usize,
+}
+
+/// Rust value types supported by [`DispatchBuilder::set_uniform_array`].
+pub trait UniformArrayValue: Copy + Into<UniformValue> {
+    #[doc(hidden)]
+    fn glsl_type() -> u32;
+
+    #[doc(hidden)]
+    fn upload(gl: &glow::Context, location: &UniformLocation, values: &[Self]);
+}
+
+macro_rules! uniform_array_scalar {
+    ($ty:ty, $glsl:expr, $method:ident) => {
+        impl UniformArrayValue for $ty {
+            fn glsl_type() -> u32 {
+                $glsl
+            }
+
+            fn upload(gl: &glow::Context, location: &UniformLocation, values: &[Self]) {
+                unsafe { gl.$method(Some(location), values) }
+            }
+        }
+    };
+}
+
+uniform_array_scalar!(f32, glow::FLOAT, uniform_1_f32_slice);
+uniform_array_scalar!(i32, glow::INT, uniform_1_i32_slice);
+uniform_array_scalar!(u32, glow::UNSIGNED_INT, uniform_1_u32_slice);
+
+macro_rules! uniform_array_vector {
+    ($ty:ty, $glsl:expr, $method:ident) => {
+        impl UniformArrayValue for $ty {
+            fn glsl_type() -> u32 {
+                $glsl
+            }
+
+            fn upload(gl: &glow::Context, location: &UniformLocation, values: &[Self]) {
+                let flattened: Vec<_> = values
+                    .iter()
+                    .flat_map(|value| value.iter().copied())
+                    .collect();
+                unsafe { gl.$method(Some(location), &flattened) }
+            }
+        }
+    };
+}
+
+uniform_array_vector!([f32; 2], glow::FLOAT_VEC2, uniform_2_f32_slice);
+uniform_array_vector!([f32; 3], glow::FLOAT_VEC3, uniform_3_f32_slice);
+uniform_array_vector!([f32; 4], glow::FLOAT_VEC4, uniform_4_f32_slice);
+uniform_array_vector!([i32; 2], glow::INT_VEC2, uniform_2_i32_slice);
+uniform_array_vector!([i32; 3], glow::INT_VEC3, uniform_3_i32_slice);
+uniform_array_vector!([i32; 4], glow::INT_VEC4, uniform_4_i32_slice);
+uniform_array_vector!([u32; 2], glow::UNSIGNED_INT_VEC2, uniform_2_u32_slice);
+uniform_array_vector!([u32; 3], glow::UNSIGNED_INT_VEC3, uniform_3_u32_slice);
+uniform_array_vector!([u32; 4], glow::UNSIGNED_INT_VEC4, uniform_4_u32_slice);
+
+impl UniformArrayValue for bool {
+    fn glsl_type() -> u32 {
+        glow::BOOL
+    }
+
+    fn upload(gl: &glow::Context, location: &UniformLocation, values: &[Self]) {
+        let values: Vec<_> = values.iter().map(|value| i32::from(*value)).collect();
+        unsafe { gl.uniform_1_i32_slice(Some(location), &values) }
+    }
 }
 
 impl Kernel {
     pub fn local_size(&self) -> [u32; 3] {
         self.local_size
+    }
+
+    /// Returns cached uniform and uniform-block reflection for this program.
+    pub fn metadata(&self) -> &KernelMetadata {
+        &self.metadata
     }
 
     /// Look up and cache a uniform location by name at kernel initialization time.
@@ -316,9 +415,10 @@ impl Kernel {
     }
 
     ///Start from glsl source
-    pub(crate) fn from_glsl(device: ComputeDevice, glsl_source: &str) -> Result<Kernel> {
+    pub(crate) fn from_glsl(device: ComputeDevice, processed: ProcessedShader) -> Result<Kernel> {
         let gl = &device.gl;
         device.drain_gl_errors()?;
+        let glsl_source = &processed.source;
         unsafe {
             let shader = match gl.create_shader(COMPUTE_SHADER) {
                 Ok(shader) => shader,
@@ -339,7 +439,7 @@ impl Kernel {
             }
 
             if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
+                let log = format_diagnostics(&gl.get_shader_info_log(shader), &processed.files);
                 gl.delete_shader(shader);
                 return Err(ComputeError::ShaderCompile(log));
             }
@@ -371,7 +471,7 @@ impl Kernel {
             }
 
             if !gl.get_program_link_status(program) {
-                let log = gl.get_program_info_log(program);
+                let log = format_diagnostics(&gl.get_program_info_log(program), &processed.files);
                 gl.delete_program(program);
                 return Err(ComputeError::ProgramLink(log));
             }
@@ -387,13 +487,59 @@ impl Kernel {
             };
 
             let mut uniform_types = HashMap::new();
+            let mut uniform_array_sizes = HashMap::new();
+            let mut uniforms = Vec::new();
             for i in 0..gl.get_active_uniforms(program) {
                 if let Some(u) = gl.get_active_uniform(program, i) {
+                    if gl
+                        .get_active_uniforms_parameter(program, &[i], glow::UNIFORM_BLOCK_INDEX)
+                        .first()
+                        .is_some_and(|&index| index >= 0)
+                    {
+                        continue;
+                    }
                     // Arrays are reported as "name[0]".
                     let name = u.name.strip_suffix("[0]").unwrap_or(&u.name).to_owned();
-                    uniform_types.insert(name, u.utype);
+                    uniform_types.insert(name.clone(), u.utype);
+                    uniform_array_sizes.insert(name.clone(), u.size.max(1) as usize);
+                    uniforms.push(UniformMetadata {
+                        name,
+                        glsl_type: glsl_type_name(u.utype),
+                        array_size: u.size.max(1) as usize,
+                    });
                 }
             }
+            uniforms.sort_by(|a, b| a.name.cmp(&b.name));
+
+            let mut uniform_blocks = HashMap::new();
+            let block_count = gl
+                .get_program_parameter_i32(program, glow::ACTIVE_UNIFORM_BLOCKS)
+                .max(0);
+            for index in 0..block_count as u32 {
+                let name = gl.get_active_uniform_block_name(program, index);
+                let binding = gl.get_active_uniform_block_parameter_i32(
+                    program,
+                    index,
+                    glow::UNIFORM_BLOCK_BINDING,
+                ) as u32;
+                let byte_size = gl
+                    .get_active_uniform_block_parameter_i32(
+                        program,
+                        index,
+                        glow::UNIFORM_BLOCK_DATA_SIZE,
+                    )
+                    .max(0) as usize;
+                uniform_blocks.insert(
+                    name.clone(),
+                    UniformBlockMetadata {
+                        name,
+                        binding,
+                        byte_size,
+                    },
+                );
+            }
+            let mut block_metadata: Vec<_> = uniform_blocks.values().cloned().collect();
+            block_metadata.sort_by(|a, b| a.name.cmp(&b.name));
 
             Ok(Self {
                 device,
@@ -401,6 +547,13 @@ impl Kernel {
                 id: NEXT_KERNEL_ID.fetch_add(1, Ordering::Relaxed),
                 uniforms: RefCell::new(HashMap::new()),
                 uniform_types,
+                uniform_array_sizes,
+                uniform_blocks,
+                metadata: KernelMetadata {
+                    local_size,
+                    uniforms,
+                    uniform_blocks: block_metadata,
+                },
                 local_size,
             })
         }
@@ -611,6 +764,129 @@ impl<'a> DispatchBuilder<'a> {
         self
     }
 
+    /// Binds the buffer to the binding point reflected for a named GLSL
+    /// `uniform` block. `T` should have a layout matching the block's `std140`
+    /// declaration.
+    pub fn bind_uniform_block<T: GpuPod>(&mut self, name: &str, buffer: &Buffer<T>) -> &mut Self {
+        if self.error.is_some() {
+            return self;
+        }
+        if !Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl) {
+            self.record(ComputeError::DeviceMismatch);
+            return self;
+        }
+        let Some(block) = self.kernel.uniform_blocks.get(name) else {
+            self.record(ComputeError::UniformBlockNotFound {
+                name: name.to_owned(),
+            });
+            return self;
+        };
+        let max = self.kernel.device.caps.max_uniform_buffer_bindings;
+        if block.binding >= max {
+            self.record(ComputeError::InvalidBinding {
+                binding: block.binding,
+                max,
+            });
+            return self;
+        }
+        if buffer.byte_len() < block.byte_size {
+            self.record(ComputeError::UniformBlockTooSmall {
+                name: name.to_owned(),
+                required: block.byte_size,
+                actual: buffer.byte_len(),
+            });
+            return self;
+        }
+        unsafe {
+            self.kernel.device.gl.bind_buffer_base(
+                glow::UNIFORM_BUFFER,
+                block.binding,
+                Some(buffer.id),
+            );
+        }
+        self
+    }
+
+    /// Binds a byte range of a buffer to a named GLSL uniform block.
+    ///
+    /// `offset` and `size` are in bytes; the offset must satisfy the device's
+    /// uniform-buffer alignment limit.
+    pub fn bind_uniform_block_range<T: GpuPod>(
+        &mut self,
+        name: &str,
+        buffer: &Buffer<T>,
+        offset: usize,
+        size: usize,
+    ) -> &mut Self {
+        if self.error.is_some() {
+            return self;
+        }
+        if !Rc::ptr_eq(&buffer.device.gl, &self.kernel.device.gl) {
+            self.record(ComputeError::DeviceMismatch);
+            return self;
+        }
+        let Some(block) = self.kernel.uniform_blocks.get(name) else {
+            self.record(ComputeError::UniformBlockNotFound {
+                name: name.to_owned(),
+            });
+            return self;
+        };
+        let max = self.kernel.device.caps.max_uniform_buffer_bindings;
+        if block.binding >= max {
+            self.record(ComputeError::InvalidBinding {
+                binding: block.binding,
+                max,
+            });
+            return self;
+        }
+        if size < block.byte_size {
+            self.record(ComputeError::UniformBlockTooSmall {
+                name: name.to_owned(),
+                required: block.byte_size,
+                actual: size,
+            });
+            return self;
+        }
+        if offset
+            .checked_add(size)
+            .is_none_or(|end| end > buffer.byte_len())
+        {
+            self.record(ComputeError::OutOfBounds {
+                offset,
+                len: size,
+                capacity: buffer.byte_len(),
+            });
+            return self;
+        }
+        let alignment = self.kernel.device.caps.uniform_buffer_offset_alignment as usize;
+        if alignment != 0 && offset % alignment != 0 {
+            self.record(ComputeError::BufferRangeMisaligned { offset, alignment });
+            return self;
+        }
+        let max_size = self.kernel.device.caps.max_uniform_block_size;
+        if size as u64 > max_size {
+            self.record(ComputeError::UniformBlockRangeTooLarge {
+                size,
+                max: max_size,
+            });
+            return self;
+        }
+        let (Ok(offset), Ok(size)) = (i32::try_from(offset), i32::try_from(size)) else {
+            self.record(ComputeError::BufferTooLarge);
+            return self;
+        };
+        unsafe {
+            self.kernel.device.gl.bind_buffer_range(
+                glow::UNIFORM_BUFFER,
+                block.binding,
+                Some(buffer.id),
+                offset,
+                size,
+            );
+        }
+        self
+    }
+
     pub fn bind_image(
         &mut self,
         binding: u32,
@@ -687,6 +963,52 @@ impl<'a> DispatchBuilder<'a> {
         let result = key
             .resolve(self.kernel)
             .and_then(|loc| self.apply_uniform(key.name(), loc, value.into()));
+        if let Err(error) = result {
+            self.record(error);
+        }
+        self
+    }
+
+    /// Sets a GLSL scalar or vector uniform array. The Rust slice element type
+    /// must match the reflected GLSL element type.
+    pub fn set_uniform_array<T, K>(&mut self, key: K, values: &[T]) -> &mut Self
+    where
+        T: UniformArrayValue,
+        K: IntoUniform<T>,
+    {
+        if self.error.is_some() {
+            return self;
+        }
+        let name = key.name().to_owned();
+        let result = key.resolve(self.kernel).and_then(|location| {
+            let Some(&ty) = self.kernel.uniform_types.get(&name) else {
+                return Err(ComputeError::UniformTypeMismatch { name });
+            };
+            if ty != T::glsl_type() {
+                return Err(ComputeError::UniformTypeMismatch { name });
+            }
+            let expected = self
+                .kernel
+                .uniform_array_sizes
+                .get(&name)
+                .copied()
+                .unwrap_or(1);
+            if values.len() > expected {
+                return Err(ComputeError::UniformArrayLengthMismatch {
+                    name,
+                    expected,
+                    actual: values.len(),
+                });
+            }
+            self.kernel.device.drain_gl_errors()?;
+            self.use_kernel_program();
+            T::upload(&self.kernel.device.gl, &location, values);
+            let error = unsafe { self.kernel.device.gl.get_error() };
+            if error != glow::NO_ERROR {
+                return Err(self.kernel.device.gl_error(error));
+            }
+            Ok(())
+        });
         if let Err(error) = result {
             self.record(error);
         }
@@ -981,6 +1303,38 @@ fn accepts(ty: u32, v: &UniformValue) -> bool {
         // Images, samplers, mat2/3, etc.: pass through and let GL decide.
         _ => true,
     }
+}
+
+fn glsl_type_name(ty: u32) -> String {
+    let name = match ty {
+        glow::FLOAT => "float",
+        glow::FLOAT_VEC2 => "vec2",
+        glow::FLOAT_VEC3 => "vec3",
+        glow::FLOAT_VEC4 => "vec4",
+        glow::INT => "int",
+        glow::INT_VEC2 => "ivec2",
+        glow::INT_VEC3 => "ivec3",
+        glow::INT_VEC4 => "ivec4",
+        glow::UNSIGNED_INT => "uint",
+        glow::UNSIGNED_INT_VEC2 => "uvec2",
+        glow::UNSIGNED_INT_VEC3 => "uvec3",
+        glow::UNSIGNED_INT_VEC4 => "uvec4",
+        glow::BOOL => "bool",
+        glow::BOOL_VEC2 => "bvec2",
+        glow::BOOL_VEC3 => "bvec3",
+        glow::BOOL_VEC4 => "bvec4",
+        glow::FLOAT_MAT2 => "mat2",
+        glow::FLOAT_MAT3 => "mat3",
+        glow::FLOAT_MAT4 => "mat4",
+        glow::DOUBLE => "double",
+        glow::DOUBLE_VEC2 => "dvec2",
+        glow::DOUBLE_VEC3 => "dvec3",
+        glow::DOUBLE_VEC4 => "dvec4",
+        glow::SAMPLER_2D => "sampler2D",
+        glow::IMAGE_2D => "image2D",
+        _ => return format!("GL type {ty:#x}"),
+    };
+    name.to_owned()
 }
 
 #[cfg(test)]

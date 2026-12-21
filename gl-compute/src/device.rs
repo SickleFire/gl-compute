@@ -22,6 +22,9 @@ pub struct DeviceCaps {
     pub max_shader_storage_buffer_bindings: u32,
     pub max_shader_storage_block_size: u64,
     pub shader_storage_buffer_offset_alignment: u32,
+    pub max_uniform_buffer_bindings: u32,
+    pub max_uniform_block_size: u64,
+    pub uniform_buffer_offset_alignment: u32,
     pub max_image_units: u32,
     pub max_atomic_counter_buffer_bindings: u32,
 }
@@ -90,6 +93,11 @@ impl ComputeDevice {
                 gl.get_parameter_i64(glow::MAX_SHADER_STORAGE_BLOCK_SIZE) as u64;
             let shader_storage_buffer_offset_alignment =
                 gl.get_parameter_i32(glow::SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT) as u32;
+            let max_uniform_buffer_bindings =
+                gl.get_parameter_i32(glow::MAX_UNIFORM_BUFFER_BINDINGS) as u32;
+            let max_uniform_block_size = gl.get_parameter_i64(glow::MAX_UNIFORM_BLOCK_SIZE) as u64;
+            let uniform_buffer_offset_alignment =
+                gl.get_parameter_i32(glow::UNIFORM_BUFFER_OFFSET_ALIGNMENT) as u32;
             let max_image_units = gl.get_parameter_i32(glow::MAX_IMAGE_UNITS) as u32;
             let max_atomic_counter_buffer_bindings =
                 gl.get_parameter_i32(glow::MAX_ATOMIC_COUNTER_BUFFER_BINDINGS) as u32;
@@ -105,6 +113,9 @@ impl ComputeDevice {
                 max_shader_storage_buffer_bindings,
                 max_shader_storage_block_size,
                 shader_storage_buffer_offset_alignment,
+                max_uniform_buffer_bindings,
+                max_uniform_block_size,
+                uniform_buffer_offset_alignment,
                 max_image_units,
                 max_atomic_counter_buffer_bindings,
             }
@@ -206,7 +217,12 @@ impl ComputeDevice {
 
     /// Compiles and links a GLSL compute shader source string.
     pub fn create_kernel_from_glsl(&self, glsl_source: &str) -> Result<Kernel> {
-        Kernel::from_glsl(self.clone(), glsl_source)
+        self.create_kernel_from_source(&crate::ShaderSource::new(glsl_source))
+    }
+
+    /// Compiles a shader after resolving registered includes and definitions.
+    pub fn create_kernel_from_source(&self, source: &crate::ShaderSource) -> Result<Kernel> {
+        Kernel::from_glsl(self.clone(), source.process()?)
     }
 
     /// Reads a GLSL compute shader from a `.comp` file, then compiles and links it.
@@ -217,7 +233,9 @@ impl ComputeDevice {
             path: path.to_path_buf(),
             source: e,
         })?;
-        self.create_kernel_from_glsl(&source)
+        self.create_kernel_from_source(
+            &crate::ShaderSource::new(source).with_name(path.to_string_lossy()),
+        )
     }
 
     /// True when running on OpenGL ES rather than desktop OpenGL.
@@ -252,7 +270,10 @@ impl ComputeDevice {
             path: path.to_path_buf(),
             source: e,
         })?;
-        self.create_kernel_portable(&body)
+        let source = format!("{}#line 1\n{body}", self.glsl_version_header());
+        self.create_kernel_from_source(
+            &crate::ShaderSource::new(source).with_name(path.to_string_lossy()),
+        )
     }
 
     /// Issues a memory barrier for earlier dispatches.

@@ -22,6 +22,18 @@ pub enum ComputeError {
     #[error("compute program link failed:\n{0}")]
     ProgramLink(String),
 
+    #[error("invalid shader definition name '{name}' or value")]
+    InvalidShaderDefinition { name: String },
+
+    #[error("shader source ID space exhausted")]
+    ShaderSourceTooLarge,
+
+    #[error("shader include '{name}' was not registered")]
+    ShaderIncludeNotFound { name: String },
+
+    #[error("recursive shader include detected for '{name}'")]
+    ShaderIncludeCycle { name: String },
+
     #[error("workgroup count {requested:?} exceeds hardware maximum {max:?}")]
     WorkGroupCountExceeded { requested: [u32; 3], max: [u32; 3] },
 
@@ -55,6 +67,26 @@ pub enum ComputeError {
 
     #[error("uniform '{name}' rejected the value (type mismatch?)")]
     UniformTypeMismatch { name: String },
+
+    #[error("uniform array '{name}' expects at most {expected} elements, got {actual}")]
+    UniformArrayLengthMismatch {
+        name: String,
+        expected: usize,
+        actual: usize,
+    },
+
+    #[error("uniform block '{name}' not found or inactive in shader program")]
+    UniformBlockNotFound { name: String },
+
+    #[error("uniform block '{name}' requires {required} bytes, buffer range has {actual}")]
+    UniformBlockTooSmall {
+        name: String,
+        required: usize,
+        actual: usize,
+    },
+
+    #[error("uniform block range size {size} exceeds the maximum uniform block size {max}")]
+    UniformBlockRangeTooLarge { size: usize, max: u64 },
 
     #[error("buffer allocation failed (GL error {0:#x})")]
     AllocationFailed(u32),

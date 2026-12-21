@@ -2,7 +2,8 @@ mod common;
 
 use common::with_device;
 use gl_compute::{
-    BufferUsage, ComputeDevice, ComputeError, ImageAccess, ImageFormat, PingPong, Uniform,
+    BufferUsage, ComputeDevice, ComputeError, ImageAccess, ImageFormat, PingPong, ShaderSource,
+    Uniform,
 };
 
 const SCALE_GLSL: &str = r#"
@@ -464,6 +465,69 @@ fn check_uniform_variants(device: &ComputeDevice) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+fn check_shader_source_arrays_ubo_and_metadata(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = ShaderSource::new(
+        r#"#version 430 core
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Output { float data[]; };
+uniform float weights[3];
+layout(std140, binding = 1) uniform Params { vec4 multiplier; };
+#include "scale.glsl"
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    data[i] = scale_value(weights[i] * multiplier.x);
+}
+"#,
+    )
+    .with_name("specialized.comp")
+    .define("FACTOR", "3.0")
+    .include(
+        "scale.glsl",
+        "float scale_value(float value) { return value * FACTOR; }",
+    );
+    let kernel = device.create_kernel_from_source(&source)?;
+    let output = device.buffer_from_slice(&[0.0_f32; 3], BufferUsage::ReadWrite)?;
+
+    let metadata = kernel.metadata();
+    assert_eq!(metadata.local_size, [1, 1, 1]);
+    assert!(metadata
+        .uniforms
+        .iter()
+        .any(|uniform| uniform.name == "weights"
+            && uniform.glsl_type == "float"
+            && uniform.array_size == 3));
+    assert!(metadata
+        .uniform_blocks
+        .iter()
+        .any(|block| block.name == "Params" && block.binding == 1 && block.byte_size == 16));
+
+    let alignment = device.caps().uniform_buffer_offset_alignment as usize;
+    let offset = alignment;
+    let mut bytes = vec![0_u8; offset + 16];
+    bytes[offset..offset + 4].copy_from_slice(&2.0_f32.to_ne_bytes());
+    let params = device.buffer_from_slice(&bytes, BufferUsage::ReadOnly)?;
+
+    let too_many = kernel
+        .dispatch()
+        .set_uniform_array("weights", &[1.0_f32, 2.0, 3.0, 4.0])
+        .run_1d(3);
+    assert!(matches!(
+        too_many,
+        Err(ComputeError::UniformArrayLengthMismatch { .. })
+    ));
+
+    kernel
+        .dispatch()
+        .bind_buffer(0, &output)
+        .bind_uniform_block_range("Params", &params, offset, 16)
+        .set_uniform_array("weights", &[1.0_f32, 2.0, 3.0])
+        .run_1d(3)?;
+    assert_eq!(output.read_vec()?, [6.0, 12.0, 18.0]);
+    Ok(())
+}
+
 fn check_set_uniform_if_present(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     let buf = device.buffer_from_slice(&[2.0_f32], BufferUsage::ReadWrite)?;
     let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
@@ -696,7 +760,11 @@ fn check_broken_comp_file_fails_to_compile(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let path = shader_path("broken.comp");
     match device.create_kernel_from_file(&path) {
-        Err(ComputeError::ShaderCompile(_)) => Ok(()),
+        Err(ComputeError::ShaderCompile(message)) => {
+            assert!(message.contains("broken.comp"));
+            assert!(message.contains("undefined_function"));
+            Ok(())
+        }
         Err(other) => panic!("expected ShaderCompile for {path}, got {other:?}"),
         Ok(_) => panic!("{path} compiled but should have failed"),
     }
@@ -875,6 +943,7 @@ gpu_tests! {
     uniform_type_mismatch => check_uniform_type_mismatch,
     read_range => check_read_range,
     uniform_variants => check_uniform_variants,
+    shader_source_arrays_ubo_and_metadata => check_shader_source_arrays_ubo_and_metadata,
     set_uniform_if_present => check_set_uniform_if_present,
     no_barrier => check_no_barrier,
     invalid_binding => check_invalid_binding,
