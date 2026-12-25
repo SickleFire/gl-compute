@@ -48,6 +48,21 @@ pub struct Buffer<T: GpuPod> {
 }
 
 impl<T: GpuPod> Buffer<T> {
+    /// Returns the underlying OpenGL buffer handle.
+    ///
+    /// The handle remains owned by this `Buffer`. Do not delete it or use it
+    /// after this `Buffer` is dropped, and only use it while its OpenGL context
+    /// is current. This does not bind the buffer or change OpenGL state; callers
+    /// are responsible for managing any state they change.
+    ///
+    /// When accessing data written by a compute shader, callers are also
+    /// responsible for issuing the appropriate memory barrier before the
+    /// subsequent access (for example, `glow::SHADER_STORAGE_BARRIER_BIT` for
+    /// a later shader storage buffer access).
+    pub fn raw(&self) -> glow::Buffer {
+        self.id
+    }
+
     /// Returns the number of `T` elements in the buffer.
     pub fn len(&self) -> usize {
         self.len

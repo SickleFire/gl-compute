@@ -875,6 +875,35 @@ fn check_ping_pong_swap_exposes_other_buffer(
     Ok(())
 }
 
+fn check_ping_pong_cpu_updates_are_checked(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let a = device.buffer_from_slice(&[1.0_f32, 2.0, 3.0], BufferUsage::ReadWrite)?;
+    let b = device.buffer_from_slice(&[4.0_f32, 5.0, 6.0], BufferUsage::ReadWrite)?;
+    let mut pp = PingPong::new(a, b)?;
+
+    pp.write_front(1, &[10.0, 11.0])?;
+    pp.write_back(0, &[12.0])?;
+    assert_eq!(pp.front().read_vec()?, [1.0, 10.0, 11.0]);
+    assert_eq!(pp.back().read_vec()?, [12.0, 5.0, 6.0]);
+
+    assert!(matches!(
+        pp.write_front(2, &[7.0, 8.0]),
+        Err(ComputeError::OutOfBounds {
+            offset: 2,
+            len: 2,
+            capacity: 3
+        })
+    ));
+
+    pp.clear_back(9.0)?;
+    assert_eq!(pp.back().read_vec()?, [9.0, 9.0, 9.0]);
+    pp.swap();
+    pp.clear_front(8.0)?;
+    assert_eq!(pp.front().read_vec()?, [8.0, 8.0, 8.0]);
+    Ok(())
+}
+
 fn check_ping_pong_length_mismatch(
     device: &ComputeDevice,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1122,6 +1151,7 @@ gpu_tests! {
     first_builder_error_wins => check_first_builder_error_wins,
     ping_pong_odd_and_even_steps => check_ping_pong_odd_and_even_steps,
     ping_pong_swap_exposes_other_buffer => check_ping_pong_swap_exposes_other_buffer,
+    ping_pong_cpu_updates_are_checked => check_ping_pong_cpu_updates_are_checked,
     ping_pong_length_mismatch => check_ping_pong_length_mismatch,
     ping_pong_rejects_read_only => check_ping_pong_rejects_read_only,
     missing_file_returns_io_error => check_missing_file_returns_io_error,

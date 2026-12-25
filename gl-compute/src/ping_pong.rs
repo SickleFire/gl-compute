@@ -46,6 +46,32 @@ impl<T: GpuPod> PingPong<T> {
         &self.buffers[self.front ^ 1]
     }
 
+    /// Writes elements into the front buffer at an element offset.
+    ///
+    /// Returns an error if the requested range is out of bounds or the GL
+    /// operation fails.
+    pub fn write_front(&mut self, offset: usize, data: &[T]) -> Result<(), ComputeError> {
+        self.buffers[self.front].write(offset, data)
+    }
+
+    /// Writes elements into the back buffer at an element offset.
+    ///
+    /// Returns an error if the requested range is out of bounds or the GL
+    /// operation fails.
+    pub fn write_back(&mut self, offset: usize, data: &[T]) -> Result<(), ComputeError> {
+        self.buffers[self.front ^ 1].write(offset, data)
+    }
+
+    /// Replaces every element in the front buffer with `value`.
+    pub fn clear_front(&mut self, value: T) -> Result<(), ComputeError> {
+        self.buffers[self.front].clear(value)
+    }
+
+    /// Replaces every element in the back buffer with `value`.
+    pub fn clear_back(&mut self, value: T) -> Result<(), ComputeError> {
+        self.buffers[self.front ^ 1].clear(value)
+    }
+
     /// Exchanges the front and back buffers.
     pub fn swap(&mut self) {
         self.front ^= 1
