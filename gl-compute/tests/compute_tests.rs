@@ -235,6 +235,70 @@ fn check_zero_length_buffer_operations(
     Ok(())
 }
 
+fn check_zero_and_repeated_dispatch_operations(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let buf = device.buffer_from_slice(&[1.0_f32], BufferUsage::ReadWrite)?;
+    let kernel = device.create_kernel_from_glsl(SCALE_GLSL)?;
+
+    for result in [
+        kernel.dispatch().run_1d(0),
+        kernel.dispatch().run_2d(0, 1),
+        kernel.dispatch().run_3d(1, 1, 0),
+        kernel.dispatch().run_groups(0, 1, 1),
+    ] {
+        assert!(matches!(
+            result,
+            Err(ComputeError::InvalidDispatchDimensions)
+        ));
+    }
+
+    for factor in [2.0_f32, 3.0, 4.0] {
+        kernel
+            .dispatch()
+            .bind_buffer(0, &buf)
+            .set_uniform("factor", factor)
+            .set_uniform("len", 1_u32)
+            .run_1d(1)?;
+    }
+    device.finish()?;
+    assert_eq!(buf.read_vec()?, [24.0]);
+    Ok(())
+}
+
+fn check_mapped_out_of_bounds_errors(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut buf = device.buffer_from_slice(&[1_u32, 2, 3], BufferUsage::ReadWrite)?;
+
+    assert!(matches!(
+        buf.read_range(2, 2),
+        Err(ComputeError::OutOfBounds {
+            offset: 2,
+            len: 2,
+            capacity: 3
+        })
+    ));
+    assert!(matches!(
+        buf.write(usize::MAX, &[]),
+        Err(ComputeError::OutOfBounds { .. })
+    ));
+
+    {
+        let mut mapped = buf.map_write()?;
+        assert!(matches!(
+            mapped.write(2, &[4, 5]),
+            Err(ComputeError::OutOfBounds {
+                offset: 2,
+                len: 2,
+                capacity: 3
+            })
+        ));
+    }
+
+    Ok(())
+}
+
 fn check_resource_lifetime_is_owned_by_resources(
     device: &ComputeDevice,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -323,6 +387,58 @@ fn check_local_size(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Er
 fn check_invalid_shader(device: &ComputeDevice) -> Result<(), Box<dyn std::error::Error>> {
     let result = device.create_kernel_from_glsl("not glsl");
     assert!(matches!(result, Err(ComputeError::ShaderCompile(_))));
+    Ok(())
+}
+
+fn check_shader_compile_diagnostics_include_source_context(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let source = ShaderSource::new(
+        r#"#version 430 core
+layout(local_size_x = 1) in;
+void main() {
+    undefined_function();
+}
+"#,
+    )
+    .with_name("diagnostic.comp");
+
+    match device.create_kernel_from_source(&source) {
+        Err(ComputeError::ShaderCompile(message)) => {
+            assert!(message.contains("diagnostic.comp"));
+            assert!(
+                message.contains("undefined_function"),
+                "compile diagnostic omitted the offending identifier: {message}"
+            );
+        }
+        Err(other) => panic!("expected ShaderCompile, got {other:?}"),
+        Ok(_) => panic!("shader with an undefined function compiled"),
+    }
+
+    Ok(())
+}
+
+fn check_thread_confined_context_operations(
+    device: &ComputeDevice,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let clone = device.clone();
+    let buffer = clone.buffer_from_slice(&[2_u32, 4], BufferUsage::ReadWrite)?;
+    let kernel = clone.create_kernel_from_glsl(
+        r#"#version 430 core
+layout(local_size_x = 1) in;
+layout(std430, binding = 0) buffer Values { uint values[]; };
+void main() {
+    values[gl_GlobalInvocationID.x] *= 3u;
+}"#,
+    )?;
+
+    kernel.dispatch().bind_buffer(0, &buffer).run_1d(2)?;
+    clone.finish()?;
+    assert_eq!(buffer.read_vec()?, [6, 12]);
+
+    drop(kernel);
+    drop(buffer);
+    clone.finish()?;
     Ok(())
 }
 
@@ -982,14 +1098,18 @@ gpu_tests! {
     buffer_copy_clear_and_reset => check_buffer_copy_clear_and_reset,
     indirect_dispatch_and_buffer_range => check_indirect_dispatch_and_buffer_range,
     buffer_out_of_bounds_errors => check_buffer_out_of_bounds_errors,
+    mapped_out_of_bounds_errors => check_mapped_out_of_bounds_errors,
     zero_length_buffer_operations => check_zero_length_buffer_operations,
+    zero_and_repeated_dispatch_operations => check_zero_and_repeated_dispatch_operations,
     non_multiple_of_256_dispatch => check_non_multiple_of_256_dispatch,
     local_size => check_local_size,
     workgroup_count_exceeded => check_workgroup_count_exceeded,
     resource_lifetime_is_owned_by_resources => check_resource_lifetime_is_owned_by_resources,
+    thread_confined_context_operations => check_thread_confined_context_operations,
     shader_edge_cases => check_shader_edge_cases,
     chained_multipass_with_barrier => check_chained_multipass_with_barrier,
     invalid_shader => check_invalid_shader,
+    shader_compile_diagnostics_include_source_context => check_shader_compile_diagnostics_include_source_context,
     missing_uniform => check_missing_uniform,
     uniform_type_mismatch => check_uniform_type_mismatch,
     read_range => check_read_range,
