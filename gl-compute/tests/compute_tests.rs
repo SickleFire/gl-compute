@@ -96,7 +96,7 @@ void main() {
 const SHADER_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../shaders");
 
 fn shader_path(name: &str) -> String {
-    return format!("{SHADER_DIR}/{name}");
+    format!("{SHADER_DIR}/{name}")
 }
 
 fn check_buffer_write_and_read_roundtrip(

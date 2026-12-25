@@ -129,7 +129,10 @@ fn run_ping_pong_simulation(device: &ComputeDevice) -> Result<()> {
 
     let kernel = device.create_kernel_from_glsl(DIFFUSION_GLSL)?;
 
-    println!("Running 1D diffusion simulation for {} steps over {} elements...", STEPS, N);
+    println!(
+        "Running 1D diffusion simulation for {} steps over {} elements...",
+        STEPS, N
+    );
 
     for step in 1..=STEPS {
         kernel

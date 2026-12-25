@@ -2,6 +2,8 @@
 
 A lightweight OpenGL compute shader library for Rust, built on [`glow`](https://crates.io/crates/glow).
 
+[Documentation landing page](docs/index.md) · [API reference](https://docs.rs/gl-compute) · [Examples](gl-compute/examples/)
+
 ## Features
 
 - **Compute device**: checks the context version and queries compute limits.
@@ -156,15 +158,13 @@ they currently pass through CPU readback.
 
 Complete programs, including context setup, are in `examples/`:
 
-```bash
-cargo run --example saxpy    # y = alpha * x + y over 10,000 elements
-cargo run --example grid_2d  # 2D dispatch over a 300x200 grid
-cargo run --example matrix   # CPU/GPU matrix multiplication comparison
-cargo run --example reduction # parallel sum reduction
-cargo run --example ping_pong # two-buffer ping-pong dispatch
-```
-
-The examples build with the crate and compare GPU output against a CPU reference where applicable.
+| Example | Demonstrates | CPU reference validation | Run |
+| --- | --- | --- | --- |
+| `saxpy` | SAXPY (`y = alpha * x + y`) over 10,000 elements | Compares GPU output with the CPU result (maximum difference below `1e-4`) | `cargo run --example saxpy` |
+| `grid_2d` | A 2D dispatch over a 300x200 grid | Compares GPU output with the CPU result (maximum difference below `1e-4`) | `cargo run --example grid_2d` |
+| `matrix` | 64x64 matrix multiplication | Compares GPU output with the CPU result (maximum difference below `1e-4`) | `cargo run --example matrix` |
+| `reduction` | Parallel sum reduction over 16,384 elements | Sums the GPU workgroup partials on the CPU and compares with the CPU sum (difference below `1e-2`) | `cargo run --example reduction` |
+| `ping_pong` | A 1D diffusion simulation using two alternating buffers | Does not compare against a CPU reference; checks the final output length | `cargo run --example ping_pong` |
 
 ## Roadmap
 

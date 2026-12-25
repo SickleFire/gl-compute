@@ -142,8 +142,9 @@ fn run_reduction(device: &ComputeDevice) -> Result<()> {
 
     // Number of workgroups
     let num_groups = (N as u32).div_ceil(LOCAL_SIZE_X);
-    let intermediate_buf = device.buffer_uninit::<f32>(num_groups as usize, BufferUsage::ReadWrite)?;
-    
+    let intermediate_buf =
+        device.buffer_uninit::<f32>(num_groups as usize, BufferUsage::ReadWrite)?;
+
     let kernel = device.create_kernel_from_glsl(REDUCTION_GLSL)?;
 
     // Pass 1: Reduce 16384 elements into 64 workgroup partial sums

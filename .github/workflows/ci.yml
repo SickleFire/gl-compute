@@ -21,7 +21,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt
+          components: clippy, rustfmt
 
       - name: Install Linux graphics dependencies
         if: runner.os == 'Linux'
@@ -37,7 +37,18 @@ jobs:
             xvfb
 
       - name: Check formatting
-        run: rustfmt --edition 2021 --check gl-compute/tests/common/mod.rs
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check documentation links
+        run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
+
+      - name: Check release build
+        run: cargo check --release --workspace --all-targets
 
       - name: Compile all targets
         if: runner.os != 'Linux'
@@ -46,3 +57,46 @@ jobs:
       - name: Test desktop OpenGL and GLES
         if: runner.os == 'Linux'
         run: xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 cargo test --workspace --all-targets
+
+      - name: Test release build
+        if: runner.os == 'Linux'
+        run: xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 cargo test --workspace --all-targets --release
+
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.86.0
+
+      - name: Install Linux graphics dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libegl1-mesa-dev \
+            libgl1-mesa-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxkbcommon-x11-dev
+
+      - name: Compile all targets on MSRV
+        run: cargo test --workspace --all-targets --no-run --locked
+
+  semver:
+    name: Semver
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+
+      - name: Check public API compatibility
+        run: cargo semver-checks check-release --baseline-rev "${{ github.event.pull_request.base.sha }}"
