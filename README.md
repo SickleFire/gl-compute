@@ -164,7 +164,7 @@ Complete programs, including context setup, are in `examples/`:
 | `grid_2d` | A 2D dispatch over a 300x200 grid | Compares GPU output with the CPU result (maximum difference below `1e-4`) | `cargo run --example grid_2d` |
 | `matrix` | 64x64 matrix multiplication | Compares GPU output with the CPU result (maximum difference below `1e-4`) | `cargo run --example matrix` |
 | `reduction` | Parallel sum reduction over 16,384 elements | Sums the GPU workgroup partials on the CPU and compares with the CPU sum (difference below `1e-2`) | `cargo run --example reduction` |
-| `ping_pong` | A 1D diffusion simulation using two alternating buffers | Does not compare against a CPU reference; checks the final output length | `cargo run --example ping_pong` |
+| `ping_pong` | A 1D diffusion simulation using two alternating buffers | Compares the final GPU values with a CPU simulation (maximum absolute difference below `1e-4`) | `cargo run --example ping_pong` |
 
 ## Roadmap
 

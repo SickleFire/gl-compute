@@ -24,7 +24,7 @@ window and an OpenGL context using `winit` and `glutin`.
 | Example | Demonstrates | Correctness check | Command |
 | --- | --- | --- | --- |
 | [Matrix multiplication](../gl-compute/examples/matrix_multiplication.rs) | 64x64 GPU matrix multiplication | Compares every output against a CPU result; maximum difference must be below `1e-4`. | `cargo run --example matrix` |
-| [Ping-pong diffusion](../gl-compute/examples/ping_pong.rs) | 20 iterations of a 1D diffusion simulation over 1,024 elements, alternating two GPU buffers | Checks the output length; it does not compare the values with a CPU simulation. | `cargo run --example ping_pong` |
+| [Ping-pong diffusion](../gl-compute/examples/ping_pong.rs) | 20 iterations of a 1D diffusion simulation over 1,024 elements, alternating two GPU buffers | Compares every final value with a CPU simulation (maximum absolute difference below `1e-4`). | `cargo run --example ping_pong` |
 | [Reduction](../gl-compute/examples/reduction.rs) | Reduces 16,384 inputs to per-workgroup sums | Adds the GPU partial sums on the CPU and compares with a CPU sum; difference must be below `1e-2`. | `cargo run --example reduction` |
 | [2D grid](../gl-compute/examples/grid_2d.rs) | 2D dispatch across a 300x200 grid | Compares every output against a CPU result; maximum difference must be below `1e-4`. | `cargo run --example grid_2d` |
 | [SAXPY](../gl-compute/examples/saxpy.rs) | `y = alpha * x + y` over 10,000 elements | Compares GPU output with a CPU result; maximum difference must be below `1e-4`. | `cargo run --example saxpy` |

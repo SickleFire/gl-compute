@@ -116,6 +116,19 @@ fn create_gl_context() -> std::result::Result<GlContextHolder, Box<dyn std::erro
     })
 }
 
+fn diffuse_on_cpu(mut current: Vec<f32>, steps: usize) -> Vec<f32> {
+    let mut next = vec![0.0; current.len()];
+    for _ in 0..steps {
+        for (i, value) in next.iter_mut().enumerate() {
+            let left = current[i.saturating_sub(1)];
+            let right = current[(i + 1).min(current.len() - 1)];
+            *value = 0.25 * left + 0.5 * current[i] + 0.25 * right;
+        }
+        std::mem::swap(&mut current, &mut next);
+    }
+    current
+}
+
 fn run_ping_pong_simulation(device: &ComputeDevice) -> Result<()> {
     const N: usize = 1024;
     const STEPS: usize = 20;
@@ -155,7 +168,18 @@ fn run_ping_pong_simulation(device: &ComputeDevice) -> Result<()> {
     let final_data = pp.front().read_vec()?;
     assert_eq!(final_data.len(), N);
 
-    println!("Ping-pong diffusion simulation completed successfully!");
+    let expected = diffuse_on_cpu(host_data, STEPS);
+    let mut max_diff = 0.0_f32;
+    for (i, (actual, reference)) in final_data.iter().zip(expected).enumerate() {
+        let diff = (actual - reference).abs();
+        assert!(diff.is_finite(), "Non-finite diffusion result at index {i}");
+        max_diff = max_diff.max(diff);
+    }
+    assert!(
+        max_diff < 1e-4,
+        "GPU diffusion diverged from CPU reference: max_diff={max_diff}"
+    );
+    println!("Ping-pong diffusion verified! Max diff vs CPU: {max_diff:.2e}");
     Ok(())
 }
 
@@ -166,4 +190,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     run_ping_pong_simulation(&device)?;
     Ok(())
+}
+
+#[test]
+fn cpu_reference_clamps_edges_and_reads_the_previous_step() {
+    assert_eq!(diffuse_on_cpu(vec![4.0, 0.0], 1), [3.0, 1.0]);
+    assert_eq!(diffuse_on_cpu(vec![4.0, 0.0], 2), [2.5, 1.5]);
+    assert_eq!(diffuse_on_cpu(vec![4.0], 20), [4.0]);
 }
