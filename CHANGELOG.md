@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.0.1 - 2027-01-02
+
+### Added
+
+- Added `Buffer::raw` for access to an owned OpenGL buffer handle.
+- Added front/back ranged writes and clear operations to `PingPong`.
+
+### Changed
+
+- Added a Rust 1.86 minimum supported Rust version and MSRV CI coverage.
+- Added release-build, Clippy, rustdoc, formatting, and semver checks to CI.
+- Expanded the documentation landing page and example correctness guidance.
+- Updated example output and documentation for CPU-reference validation.
+
+### Fixed
+
+- Fixed the ping-pong diffusion example to validate GPU results against a clamped CPU reference.
+
 ## 1.0.0 - 2026-12-22
 
 ### Added
